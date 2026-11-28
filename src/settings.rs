@@ -484,7 +484,7 @@ impl Settings {
         };
         let paths = cx.prompt_for_paths(PathPromptOptions {
             files: true,
-            directories: cfg!(target_os = "macos"),
+            directories: true,
             multiple: false,
             prompt: Some("选择应用或可执行文件".into()),
         });

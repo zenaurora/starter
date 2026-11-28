@@ -219,16 +219,10 @@ pub(crate) fn app_bundle(path: &Path) -> Option<PathBuf> {
 }
 
 fn system_disk(disks: &Disks) -> (u64, u64) {
-    #[cfg(target_os = "windows")]
-    let root = std::env::var_os("SystemRoot").map(PathBuf::from);
-    #[cfg(not(target_os = "windows"))]
-    let root = Some(PathBuf::from("/"));
+    let root = PathBuf::from("/");
     let disk = disks
         .iter()
-        .filter(|disk| {
-            root.as_ref()
-                .is_some_and(|root| root.starts_with(disk.mount_point()))
-        })
+        .filter(|disk| root.starts_with(disk.mount_point()))
         .max_by_key(|disk| disk.mount_point().components().count());
     let Some(disk) = disk else { return (0, 0) };
     let total = disk.total_space();

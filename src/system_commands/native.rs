@@ -1,7 +1,6 @@
 use super::Power;
 use anyhow::{Result, ensure};
 
-#[cfg(target_os = "macos")]
 pub fn power(action: Power) -> Result<()> {
     use anyhow::Context;
     use objc2_foundation::{NSAppleEventDescriptor, NSData};
@@ -18,8 +17,6 @@ pub fn power(action: Power) -> Result<()> {
         if action == Power::Lock {
             // No Accessibility permission or synthesized keyboard events. This
             // private login entry point is resolved at runtime, never assumed.
-            // A missing symbol returns an actionable error rather than sleeping
-            // the display and claiming the session is locked.
             unsafe {
                 let library = libc::dlopen(
                     c"/System/Library/PrivateFrameworks/login.framework/login".as_ptr(),
@@ -29,6 +26,8 @@ pub fn power(action: Power) -> Result<()> {
                     !library.is_null(),
                     "此 macOS 版本不支持直接锁屏，请使用 Control+Command+Q"
                 );
+                // The private symbol can change between macOS releases; resolve
+                // it at runtime and keep the keyboard shortcut as a fallback.
                 let pointer = libc::dlsym(library, c"SACLockScreenImmediate".as_ptr());
                 if pointer.is_null() {
                     libc::dlclose(library);
@@ -68,138 +67,10 @@ pub fn power(action: Power) -> Result<()> {
     })
 }
 
-#[cfg(target_os = "windows")]
-pub fn power(action: Power) -> Result<()> {
-    use std::{os::windows::process::CommandExt, process::Command};
-    use windows_sys::Win32::System::Shutdown::LockWorkStation;
-    match action {
-        Power::Lock => ensure!(
-            unsafe { LockWorkStation() } != 0,
-            "锁屏请求失败：{}",
-            std::io::Error::last_os_error()
-        ),
-        Power::Sleep => sleep_windows()?,
-        Power::Restart | Power::Shutdown => {
-            let root = std::env::var_os("SystemRoot")
-                .ok_or_else(|| anyhow::anyhow!("SystemRoot 未设置"))?;
-            let output = Command::new(std::path::PathBuf::from(root).join("System32/shutdown.exe"))
-                .args([
-                    if action == Power::Restart { "/r" } else { "/s" },
-                    "/t",
-                    "0",
-                ])
-                .creation_flags(0x08000000)
-                .output()?;
-            ensure!(
-                output.status.success(),
-                "系统拒绝操作，请检查会话权限（{}）",
-                output.status
-            );
-        }
-    }
-    Ok(())
-}
-
 pub fn open_settings(url: &str) -> Result<()> {
-    #[cfg(target_os = "macos")]
-    {
-        let status = std::process::Command::new("/usr/bin/open")
-            .arg(url)
-            .status()?;
-        ensure!(status.success(), "无法打开系统设置，请从系统菜单打开");
-    }
-    #[cfg(target_os = "windows")]
-    {
-        use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
-        let url: Vec<_> = url.encode_utf16().chain(Some(0)).collect();
-        let result = unsafe {
-            ShellExecuteW(
-                std::ptr::null_mut(),
-                std::ptr::null(),
-                url.as_ptr(),
-                std::ptr::null(),
-                std::ptr::null(),
-                SW_SHOWNORMAL,
-            )
-        } as isize;
-        ensure!(result > 32, "系统设置打开失败（Windows 错误 {result}）");
-    }
+    let status = std::process::Command::new("/usr/bin/open")
+        .arg(url)
+        .status()?;
+    ensure!(status.success(), "无法打开系统设置，请从系统菜单打开");
     Ok(())
-}
-
-#[cfg(target_os = "windows")]
-fn sleep_windows() -> Result<()> {
-    use windows_sys::Win32::{
-        Foundation::{CloseHandle, GetLastError, LUID},
-        Security::{
-            AdjustTokenPrivileges, LUID_AND_ATTRIBUTES, LookupPrivilegeValueW,
-            SE_PRIVILEGE_ENABLED, TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_QUERY,
-        },
-        System::{
-            Power::SetSuspendState,
-            Threading::{GetCurrentProcess, OpenProcessToken},
-        },
-    };
-    // SetSuspendState requires SeShutdownPrivilege enabled on the caller's token.
-    // Temporarily enable an existing privilege; restore it even if sleep fails.
-    unsafe {
-        let mut token = std::ptr::null_mut();
-        ensure!(
-            OpenProcessToken(
-                GetCurrentProcess(),
-                TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY,
-                &mut token
-            ) != 0,
-            "无法读取会话权限：{}",
-            std::io::Error::last_os_error()
-        );
-        let result = (|| {
-            let name: Vec<_> = "SeShutdownPrivilege"
-                .encode_utf16()
-                .chain(Some(0))
-                .collect();
-            let mut luid = LUID::default();
-            ensure!(
-                LookupPrivilegeValueW(std::ptr::null(), name.as_ptr(), &mut luid) != 0,
-                "无法查找睡眠权限：{}",
-                std::io::Error::last_os_error()
-            );
-            let requested = TOKEN_PRIVILEGES {
-                PrivilegeCount: 1,
-                Privileges: [LUID_AND_ATTRIBUTES {
-                    Luid: luid,
-                    Attributes: SE_PRIVILEGE_ENABLED,
-                }],
-            };
-            let mut previous = TOKEN_PRIVILEGES::default();
-            let mut size = 0;
-            ensure!(
-                AdjustTokenPrivileges(
-                    token,
-                    0,
-                    &requested,
-                    std::mem::size_of::<TOKEN_PRIVILEGES>() as u32,
-                    &mut previous,
-                    &mut size
-                ) != 0
-                    && GetLastError() == 0,
-                "当前账户没有睡眠权限：{}",
-                std::io::Error::last_os_error()
-            );
-            let success = SetSuspendState(false, false, false);
-            let error = std::io::Error::last_os_error();
-            AdjustTokenPrivileges(
-                token,
-                0,
-                &previous,
-                0,
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-            );
-            ensure!(success, "睡眠请求失败：{error}");
-            Ok(())
-        })();
-        CloseHandle(token);
-        result
-    }
 }

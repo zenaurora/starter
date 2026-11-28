@@ -778,9 +778,7 @@ impl Workbench {
                 entries.push(("复制程序路径", IconName::Folder, Action::CopyPath));
             }
             if socket.can_terminate() {
-                if cfg!(target_os = "macos") {
-                    entries.push(("终止进程…", IconName::X, Action::Terminate));
-                }
+                entries.push(("终止进程…", IconName::X, Action::Terminate));
                 entries.push(("强制结束进程…", IconName::TriangleAlert, Action::ForceQuit));
             }
             entries
@@ -1326,11 +1324,7 @@ impl Workbench {
                         div()
                             .text_size(px(11.))
                             .text_color(theme.muted_foreground)
-                            .child(if cfg!(target_os = "macos") {
-                                "⌘ Enter 保存"
-                            } else {
-                                "Ctrl Enter 保存"
-                            }),
+                            .child("⌘ Enter 保存"),
                     ),
             )
             .when(self.discard, |d| {
@@ -1470,11 +1464,7 @@ impl Render for Workbench {
                                         .flex_1()
                                         .text_size(px(11.))
                                         .text_color(theme.muted_foreground)
-                                        .child(if cfg!(target_os = "macos") {
-                                            "⌘ Enter 收藏 · 自动生成名称"
-                                        } else {
-                                            "Ctrl Enter 收藏 · 自动生成名称"
-                                        }),
+                                        .child("⌘ Enter 收藏 · 自动生成名称"),
                                 )
                                 .child(
                                     Button::new("paste-saved")
@@ -1781,10 +1771,7 @@ impl super::Launcher {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        #[cfg(target_os = "macos")]
-        {
-            self.hide_software_panel();
-        }
+        self.hide_software_panel();
         let initial = shortcut(&self.query.text)
             .filter(|(s, _)| *s == section)
             .map(|(_, tail)| tail.to_string())
@@ -1918,14 +1905,7 @@ mod tests {
         let content = cx.read(|cx| panel.read(cx).saved.read(cx).value().to_string());
         cx.update_window(handle.into(), |_, window, cx| {
             window.render_frame(cx);
-            window.press(
-                if cfg!(target_os = "macos") {
-                    "cmd-enter"
-                } else {
-                    "ctrl-enter"
-                },
-                cx,
-            );
+            window.press("cmd-enter", cx);
         })
         .unwrap();
         cx.run_until_parked();

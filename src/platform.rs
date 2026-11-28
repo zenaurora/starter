@@ -1,6 +1,4 @@
-use anyhow::Result;
-#[cfg(target_os = "macos")]
-use anyhow::bail;
+use anyhow::{Result, bail};
 use async_channel::{Receiver, Sender};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState, hotkey::HotKey};
 use gpui_kit::{App, Window};
@@ -78,14 +76,11 @@ impl Shell {
         }));
         let tray = TrayIconBuilder::new()
             .with_tooltip("Starter")
-            .with_menu(Box::new(menu));
-        #[cfg(target_os = "macos")]
-        let tray = tray.with_icon_templated(tray_icon()?);
-        #[cfg(not(target_os = "macos"))]
-        let tray = tray.with_icon(tray_icon()?);
-        let tray = tray.build()?;
-        // Route by the active hotkey IDs at receipt time, so reloading config works.
+            .with_icon_templated(tray_icon()?)
+            .with_menu(Box::new(menu))
+            .build()?;
         let (key_sender, key_receiver) = async_channel::unbounded();
+        // Route by the active hotkey IDs at receipt time, so reloading config works.
         GlobalHotKeyEvent::set_event_handler(Some(move |event: GlobalHotKeyEvent| {
             if event.state == HotKeyState::Pressed {
                 let _ = key_sender.try_send(event.id);
@@ -147,10 +142,7 @@ impl Drop for Shell {
 }
 
 fn tray_icon() -> Result<Icon> {
-    #[cfg(target_os = "macos")]
     let bytes = include_bytes!("../resources/icons/tray-template.png").as_slice();
-    #[cfg(not(target_os = "macos"))]
-    let bytes = include_bytes!("../resources/icons/starter-64.png").as_slice();
     // macOS displays this 72 px template at 18 pt, including on Retina screens.
     let image = image::load_from_memory_with_format(bytes, image::ImageFormat::Png)?.into_rgba8();
     let (width, height) = image.dimensions();
@@ -162,143 +154,78 @@ pub fn open_target(path: &Path) -> Result<()> {
 }
 
 pub fn reveal(path: &Path) -> Result<()> {
-    #[cfg(target_os = "macos")]
-    {
-        let status = Command::new("/usr/bin/open").arg("-R").arg(path).status()?;
-        if !status.success() {
-            bail!("无法在 Finder 中定位文件");
-        }
+    let status = Command::new("/usr/bin/open").arg("-R").arg(path).status()?;
+    if !status.success() {
+        bail!("无法在 Finder 中定位文件");
     }
-    #[cfg(target_os = "windows")]
-    {
-        Command::new("explorer.exe")
-            .arg(format!("/select,{}", path.display()))
-            .spawn()?;
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    open::that(path.parent().unwrap_or(path))?;
     Ok(())
 }
 
 /// Let the floating launcher join the current app's Space, including full screen.
 pub fn configure_launcher_window(window: &Window) {
-    #[cfg(target_os = "macos")]
-    {
-        use objc2::{msg_send, runtime::AnyObject};
-        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use objc2::{msg_send, runtime::AnyObject};
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
-        if let Ok(handle) = HasWindowHandle::window_handle(window)
-            && let RawWindowHandle::AppKit(handle) = handle.as_raw()
-        {
-            // SAFETY: GPUI owns this live NSView and its NSWindow. Window creation
-            // runs on the main thread; these borrowed pointers stay in this callback.
-            unsafe {
-                let view = handle.ns_view.as_ptr().cast::<AnyObject>();
-                let native_window: *mut AnyObject = msg_send![view, window];
-                if let Some(native_window) = native_window.as_ref() {
-                    // GPUI creates PopUp as a nonactivating NSPanel, but at a
-                    // menu level that covers IME candidates. Use Floating level.
-                    let _: () = msg_send![native_window, setLevel: 3isize];
-                    let mut behavior: usize = msg_send![native_window, collectionBehavior];
-                    behavior |= (1 << 0) | (1 << 8); // CanJoinAllSpaces, FullScreenAuxiliary
-                    if objc2::available!(macos = 13.0) {
-                        // Primary, Auxiliary and CanJoinAllApplications are mutually
-                        // exclusive. The latter is intended for system overlays.
-                        behavior &= !((1 << 16) | (1 << 17));
-                        behavior |= 1 << 18;
-                    }
-                    let _: () = msg_send![native_window, setCollectionBehavior: behavior];
-                    // Starter handles dismissal after the activation grace period.
-                    let _: () = msg_send![native_window, setHidesOnDeactivate: false];
+    if let Ok(handle) = HasWindowHandle::window_handle(window)
+        && let RawWindowHandle::AppKit(handle) = handle.as_raw()
+    {
+        // SAFETY: GPUI owns this live NSView and its NSWindow. Window creation
+        // runs on the main thread; these borrowed pointers stay in this callback.
+        unsafe {
+            let view = handle.ns_view.as_ptr().cast::<AnyObject>();
+            let native_window: *mut AnyObject = msg_send![view, window];
+            if let Some(native_window) = native_window.as_ref() {
+                // GPUI creates PopUp as a nonactivating NSPanel, but at a menu
+                // level that covers IME candidates. Use Floating level.
+                let _: () = msg_send![native_window, setLevel: 3isize];
+                let mut behavior: usize = msg_send![native_window, collectionBehavior];
+                behavior |= (1 << 0) | (1 << 8); // CanJoinAllSpaces, FullScreenAuxiliary
+                if objc2::available!(macos = 13.0) {
+                    // Primary, Auxiliary and CanJoinAllApplications are mutually
+                    // exclusive. The latter is intended for system overlays.
+                    behavior &= !((1 << 16) | (1 << 17));
+                    behavior |= 1 << 18;
                 }
+                let _: () = msg_send![native_window, setCollectionBehavior: behavior];
+                let _: () = msg_send![native_window, setHidesOnDeactivate: false];
             }
         }
     }
-    #[cfg(not(target_os = "macos"))]
-    let _ = window;
 }
 
 pub fn hide(window: &mut Window, cx: &mut App) {
-    #[cfg(target_os = "windows")]
+    use objc2::{msg_send, runtime::AnyObject};
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    if let Ok(handle) = HasWindowHandle::window_handle(window)
+        && let RawWindowHandle::AppKit(handle) = handle.as_raw()
     {
-        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-        if let Ok(handle) = HasWindowHandle::window_handle(window)
-            && let RawWindowHandle::Win32(handle) = handle.as_raw()
-        {
-            // GPUI owns this HWND for the lifetime of this callback. Only visibility changes.
-            unsafe {
-                windows_sys::Win32::UI::WindowsAndMessaging::ShowWindow(
-                    handle.hwnd.get() as _,
-                    windows_sys::Win32::UI::WindowsAndMessaging::SW_HIDE,
-                );
-            }
+        // SAFETY: GPUI owns the live view/window; called on its UI thread.
+        unsafe {
+            let view = handle.ns_view.as_ptr().cast::<AnyObject>();
+            let native_window: *mut AnyObject = msg_send![view, window];
+            let _: () = msg_send![native_window, orderOut: std::ptr::null::<AnyObject>()];
         }
-        let _ = cx;
     }
-    #[cfg(target_os = "macos")]
-    {
-        use objc2::{msg_send, runtime::AnyObject};
-        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-        if let Ok(handle) = HasWindowHandle::window_handle(window)
-            && let RawWindowHandle::AppKit(handle) = handle.as_raw()
-        {
-            // SAFETY: GPUI owns the live view/window; called on its UI thread.
-            unsafe {
-                let view = handle.ns_view.as_ptr().cast::<AnyObject>();
-                let native_window: *mut AnyObject = msg_send![view, window];
-                let _: () = msg_send![native_window, orderOut: std::ptr::null::<AnyObject>()];
-            }
-        }
-        // Release application activation and the panel's keyboard focus.
-        cx.hide();
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    {
-        let _ = window;
-        cx.hide();
-    }
+    // Release application activation and the panel's keyboard focus.
+    cx.hide();
 }
 
 pub fn show(window: &mut Window, cx: &mut App) {
-    #[cfg(target_os = "macos")]
+    use objc2::{msg_send, runtime::AnyObject};
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+
+    if let Ok(handle) = HasWindowHandle::window_handle(window)
+        && let RawWindowHandle::AppKit(handle) = handle.as_raw()
     {
-        use objc2::{msg_send, runtime::AnyObject};
-        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-        if let Ok(handle) = HasWindowHandle::window_handle(window)
-            && let RawWindowHandle::AppKit(handle) = handle.as_raw()
-        {
-            // SAFETY: GPUI owns the live view/window; called on its UI thread.
-            unsafe {
-                let view = handle.ns_view.as_ptr().cast::<AnyObject>();
-                let native_window: *mut AnyObject = msg_send![view, window];
-                // orderFrontRegardless 意思是强制把窗口移动到屏幕最前面，不管当前应用
-                let _: () = msg_send![native_window, orderFrontRegardless];
-                // 设置 keywindow 可以接收键盘event
-                let _: () = msg_send![native_window, makeKeyWindow];
-            }
-        }
-        // The panel's nonactivating style keeps it in the fullscreen Space.
-        // App activation is still needed for GPUI's IME candidate/commit path.
-        cx.activate(true);
-    }
-    #[cfg(target_os = "windows")]
-    {
-        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-        if let Ok(handle) = HasWindowHandle::window_handle(window)
-            && let RawWindowHandle::Win32(handle) = handle.as_raw()
-        {
-            // Restore visibility before asking GPUI to activate its owned HWND.
-            unsafe {
-                windows_sys::Win32::UI::WindowsAndMessaging::ShowWindow(
-                    handle.hwnd.get() as _,
-                    windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOW,
-                );
-            }
+        // SAFETY: GPUI owns the live view/window; called on its UI thread.
+        unsafe {
+            let view = handle.ns_view.as_ptr().cast::<AnyObject>();
+            let native_window: *mut AnyObject = msg_send![view, window];
+            // Bring the panel forward and make it receive keyboard input.
+            let _: () = msg_send![native_window, orderFrontRegardless];
+            let _: () = msg_send![native_window, makeKeyWindow];
         }
     }
-    #[cfg(not(target_os = "macos"))]
-    {
-        cx.activate(true);
-        window.activate_window();
-    }
+    cx.activate(true);
 }

@@ -2,8 +2,6 @@ use super::{Asset, Status, download, select_asset};
 use crate::config;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
-#[cfg(target_os = "windows")]
-use std::io::Write;
 use std::{
     fs,
     io::Read,
@@ -14,23 +12,15 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
-enum Mode {
-    Bundle,
-    Msi,
-    Portable,
-}
-
 #[derive(Debug, Deserialize, Serialize)]
 struct Plan {
-    mode: Mode,
     pid: u32,
     version: String,
     destination: PathBuf,
     payload: PathBuf,
     backup: PathBuf,
     workspace: PathBuf,
-    staging_root: Option<PathBuf>,
+    staging_root: PathBuf,
     report: PathBuf,
 }
 
@@ -47,15 +37,9 @@ fn command(program: impl AsRef<std::ffi::OsStr>) -> Command {
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x08000000); // CREATE_NO_WINDOW
-    }
     command
 }
 
-#[cfg(target_os = "macos")]
 fn success(command: &mut Command, cancelled: &AtomicBool) -> Result<()> {
     ensure!(
         run_command(command, cancelled)?.success(),
@@ -64,7 +48,6 @@ fn success(command: &mut Command, cancelled: &AtomicBool) -> Result<()> {
     Ok(())
 }
 
-#[cfg(target_os = "macos")]
 fn run_command(command: &mut Command, cancelled: &AtomicBool) -> Result<std::process::ExitStatus> {
     ensure!(!cancelled.load(Ordering::Relaxed), "下载已取消");
     let mut child = command.spawn()?;
@@ -81,7 +64,6 @@ fn run_command(command: &mut Command, cancelled: &AtomicBool) -> Result<std::pro
     }
 }
 
-#[cfg(target_os = "macos")]
 fn success_blocking(command: &mut Command) -> Result<()> {
     ensure!(command.status()?.success(), "系统安装命令失败");
     Ok(())
@@ -94,13 +76,12 @@ pub(super) fn prepare_and_launch(
     progress: &mut impl FnMut(Status),
 ) -> Result<()> {
     let executable = std::env::current_exe()?.canonicalize()?;
-    let (mode, destination) = installation(&executable, cancelled)?;
+    let destination = installation(&executable, cancelled)?;
     let asset = select_asset(
         assets,
         version,
         std::env::consts::OS,
         std::env::consts::ARCH,
-        matches!(mode, Mode::Msi),
     )?;
     let workspace = tempfile::Builder::new()
         .prefix("starter-update-")
@@ -109,43 +90,23 @@ pub(super) fn prepare_and_launch(
     download(asset, &package, cancelled, progress)?;
     progress(Status::Preparing);
     ensure!(!cancelled.load(Ordering::Relaxed), "下载已取消");
-    let (payload, staging) = prepare_payload(
-        mode,
-        &package,
-        &destination,
-        version,
-        workspace.path(),
-        cancelled,
-    )?;
+    let (payload, staging) =
+        prepare_payload(&package, &destination, version, workspace.path(), cancelled)?;
     ensure!(!cancelled.load(Ordering::Relaxed), "下载已取消");
-    let backup = staging.as_ref().map_or_else(
-        || destination.with_extension("starter-backup.exe"),
-        |dir| {
-            dir.path().join(if matches!(mode, Mode::Bundle) {
-                "Previous.app"
-            } else {
-                "Previous.exe"
-            })
-        },
-    );
+    let backup = staging.path().join("Previous.app");
     let plan = Plan {
-        mode,
         pid: std::process::id(),
         version: version.into(),
         destination,
         payload,
         backup,
         workspace: workspace.path().to_owned(),
-        staging_root: staging.as_ref().map(|dir| dir.path().to_owned()),
+        staging_root: staging.path().to_owned(),
         report: config::config_path()?.with_file_name("update-result.json"),
     };
     let plan_path = workspace.path().join("plan.json");
     fs::write(&plan_path, serde_json::to_vec(&plan)?)?;
-    let helper = workspace.path().join(if cfg!(target_os = "windows") {
-        "update-helper.exe"
-    } else {
-        "update-helper"
-    });
+    let helper = workspace.path().join("update-helper");
     fs::copy(executable, &helper).context("无法创建更新助手")?;
     let mut child = command(&helper)
         .arg("--apply-update")
@@ -166,161 +127,91 @@ pub(super) fn prepare_and_launch(
     }
     // The helper now owns these locations and cleans up after replacement.
     let _ = workspace.keep();
-    if let Some(staging) = staging {
-        let _ = staging.keep();
-    }
+    let _ = staging.keep();
     progress(Status::Installing);
     Ok(())
 }
 
-fn installation(executable: &Path, cancelled: &AtomicBool) -> Result<(Mode, PathBuf)> {
-    #[cfg(target_os = "macos")]
-    {
-        let bundle = executable
-            .ancestors()
-            .find(|path| path.extension().is_some_and(|ext| ext == "app"))
-            .context("开发进程不能原地更新；请从 Starter.app 启动")?;
-        ensure!(
-            executable == bundle.join("Contents/MacOS/starter"),
-            "应用包结构异常"
-        );
-        let plist = bundle.join("Contents/Info.plist");
-        ensure!(
-            plist_value(&plist, "CFBundleIdentifier", cancelled)? == "dev.starter.launcher",
-            "当前应用标识不正确"
-        );
-        Ok((Mode::Bundle, bundle.to_owned()))
-    }
-    #[cfg(target_os = "windows")]
-    {
-        let _ = cancelled;
-        let installed = dirs::data_local_dir()
-            .context("无法定位用户应用目录")?
-            .join("Programs/Starter/Starter.exe");
-        let is_installed = installed
-            .canonicalize()
-            .is_ok_and(|path| path == executable);
-        Ok((
-            if is_installed {
-                Mode::Msi
-            } else {
-                Mode::Portable
-            },
-            executable.to_owned(),
-        ))
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    {
-        let _ = (executable, cancelled);
-        anyhow::bail!("当前平台暂不支持自动安装");
-    }
+fn installation(executable: &Path, cancelled: &AtomicBool) -> Result<PathBuf> {
+    let bundle = executable
+        .ancestors()
+        .find(|path| path.extension().is_some_and(|ext| ext == "app"))
+        .context("开发进程不能原地更新；请从 Starter.app 启动")?;
+    ensure!(
+        executable == bundle.join("Contents/MacOS/starter"),
+        "应用包结构异常"
+    );
+    let plist = bundle.join("Contents/Info.plist");
+    ensure!(
+        plist_value(&plist, "CFBundleIdentifier", cancelled)? == "dev.starter.launcher",
+        "当前应用标识不正确"
+    );
+    Ok(bundle.to_owned())
 }
 
 fn prepare_payload(
-    mode: Mode,
     package: &Path,
     destination: &Path,
     version: &str,
     workspace: &Path,
     cancelled: &AtomicBool,
-) -> Result<(PathBuf, Option<tempfile::TempDir>)> {
-    #[cfg(target_os = "macos")]
-    {
-        let _ = mode;
-        let staging = tempfile::Builder::new()
-            .prefix(".starter-update-")
-            .tempdir_in(destination.parent().context("应用路径异常")?)
-            .context("无法写入应用所在目录；请把 Starter 移到可写的 Applications 目录后重试")?;
-        let mount = workspace.join("mounted");
-        fs::create_dir(&mount)?;
-        let attached = success(
-            command("/usr/bin/hdiutil")
-                .arg("attach")
-                .arg(package)
-                .args(["-readonly", "-nobrowse", "-mountpoint"])
-                .arg(&mount),
-            cancelled,
-        );
-        if let Err(error) = attached {
-            let _ = success_blocking(command("/usr/bin/hdiutil").arg("detach").arg(&mount));
-            return Err(error).context("无法挂载下载的安装包");
-        }
-        let result = (|| {
-            let source = mount.join("Starter.app");
-            let payload = staging.path().join("Starter.app");
-            success(
-                command("/usr/bin/ditto").arg(&source).arg(&payload),
-                cancelled,
-            )
-            .context("无法准备新应用")?;
-            let plist = payload.join("Contents/Info.plist");
-            ensure!(
-                plist_value(&plist, "CFBundleIdentifier", cancelled)? == "dev.starter.launcher",
-                "下载应用的标识不正确"
-            );
-            ensure!(
-                plist_value(&plist, "CFBundleShortVersionString", cancelled)? == version,
-                "下载应用的版本不一致"
-            );
-            ensure!(
-                payload.join("Contents/MacOS/starter").is_file(),
-                "下载的应用缺少可执行文件"
-            );
-            success(
-                command("/usr/bin/codesign")
-                    .args(["--verify", "--deep", "--strict"])
-                    .arg(&payload),
-                cancelled,
-            )
-            .context("下载应用的代码签名校验失败")?;
-            Ok(payload)
-        })();
-        // Detaching is cleanup: run it even when cancellation was requested,
-        // otherwise a cancelled preparation could leave the DMG mounted.
-        let detached = success_blocking(command("/usr/bin/hdiutil").arg("detach").arg(&mount));
-        let payload = result?;
-        detached.context("无法卸载安装包，请稍后重试")?;
-        Ok((payload, Some(staging)))
+) -> Result<(PathBuf, tempfile::TempDir)> {
+    let staging = tempfile::Builder::new()
+        .prefix(".starter-update-")
+        .tempdir_in(destination.parent().context("应用路径异常")?)
+        .context("无法写入应用所在目录；请把 Starter 移到可写的 Applications 目录后重试")?;
+    let mount = workspace.join("mounted");
+    fs::create_dir(&mount)?;
+    let attached = success(
+        command("/usr/bin/hdiutil")
+            .arg("attach")
+            .arg(package)
+            .args(["-readonly", "-nobrowse", "-mountpoint"])
+            .arg(&mount),
+        cancelled,
+    );
+    if let Err(error) = attached {
+        let _ = success_blocking(command("/usr/bin/hdiutil").arg("detach").arg(&mount));
+        return Err(error).context("无法挂载下载的安装包");
     }
-    #[cfg(target_os = "windows")]
-    {
-        let _ = version;
-        if matches!(mode, Mode::Msi) {
-            return Ok((package.to_owned(), None));
-        }
-        // Portable packages contain one executable plus documentation. Extract
-        // only that file: no archive paths or symlinks are ever materialized.
-        let mut archive = zip::ZipArchive::new(fs::File::open(package)?)?;
-        let mut executable = archive
-            .by_name("Starter.exe")
-            .context("安装包缺少 Starter.exe")?;
+    let result = (|| {
+        let source = mount.join("Starter.app");
+        let payload = staging.path().join("Starter.app");
+        success(
+            command("/usr/bin/ditto").arg(&source).arg(&payload),
+            cancelled,
+        )
+        .context("无法准备新应用")?;
+        let plist = payload.join("Contents/Info.plist");
         ensure!(
-            executable.size() > 0 && executable.size() <= super::MAX_DOWNLOAD,
-            "可执行文件大小异常"
+            plist_value(&plist, "CFBundleIdentifier", cancelled)? == "dev.starter.launcher",
+            "下载应用的标识不正确"
         );
-        let staging = tempfile::Builder::new()
-            .prefix(".starter-update-")
-            .tempdir_in(destination.parent().context("应用路径异常")?)
-            .context("应用目录不可写")?;
-        let payload = staging.path().join("Starter.exe");
-        let mut output = fs::File::create(&payload)?;
-        copy_cancelled(
-            &mut std::io::Read::take(&mut executable, super::MAX_DOWNLOAD + 1),
-            &mut output,
+        ensure!(
+            plist_value(&plist, "CFBundleShortVersionString", cancelled)? == version,
+            "下载应用的版本不一致"
+        );
+        ensure!(
+            payload.join("Contents/MacOS/starter").is_file(),
+            "下载的应用缺少可执行文件"
+        );
+        success(
+            command("/usr/bin/codesign")
+                .args(["--verify", "--deep", "--strict"])
+                .arg(&payload),
             cancelled,
-        )?;
-        output.sync_all()?;
-        let _ = workspace;
-        Ok((payload, Some(staging)))
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    {
-        let _ = (mode, package, destination, version, workspace, cancelled);
-        anyhow::bail!("当前平台暂不支持自动安装");
-    }
+        )
+        .context("下载应用的代码签名校验失败")?;
+        Ok(payload)
+    })();
+    // Detaching is cleanup: run it even when cancellation was requested,
+    // otherwise a cancelled preparation could leave the DMG mounted.
+    let detached = success_blocking(command("/usr/bin/hdiutil").arg("detach").arg(&mount));
+    let payload = result?;
+    detached.context("无法卸载安装包，请稍后重试")?;
+    Ok((payload, staging))
 }
 
-#[cfg(target_os = "macos")]
 fn plist_value(plist: &Path, key: &str, cancelled: &AtomicBool) -> Result<String> {
     let mut command = Command::new("/usr/libexec/PlistBuddy");
     command
@@ -345,25 +236,6 @@ fn plist_value(plist: &Path, key: &str, cancelled: &AtomicBool) -> Result<String
             anyhow::bail!("下载已取消");
         }
         thread::sleep(Duration::from_millis(50));
-    }
-}
-
-#[cfg(target_os = "windows")]
-fn copy_cancelled(
-    reader: &mut impl Read,
-    writer: &mut impl Write,
-    cancelled: &AtomicBool,
-) -> Result<u64> {
-    let mut buffer = [0; 64 * 1024];
-    let mut copied = 0;
-    loop {
-        ensure!(!cancelled.load(Ordering::Relaxed), "下载已取消");
-        let count = reader.read(&mut buffer)?;
-        if count == 0 {
-            return Ok(copied);
-        }
-        writer.write_all(&buffer[..count])?;
-        copied += count as u64;
     }
 }
 
@@ -394,15 +266,10 @@ pub fn run_helper() -> bool {
             let _ = launch(&plan.destination, None);
         }
         // Never delete a backup if restoring it failed.
-        if !plan.backup.exists()
-            && let Some(staging) = &plan.staging_root
-        {
-            let _ = fs::remove_dir_all(staging);
+        if !plan.backup.exists() {
+            let _ = fs::remove_dir_all(&plan.staging_root);
         }
-        #[cfg(not(target_os = "windows"))]
-        {
-            let _ = fs::remove_dir_all(&plan.workspace);
-        }
+        let _ = fs::remove_dir_all(&plan.workspace);
         result
     })();
     if let Err(error) = result {
@@ -412,73 +279,21 @@ pub fn run_helper() -> bool {
 }
 
 fn wait_for_exit(pid: u32) -> Result<()> {
-    #[cfg(target_os = "macos")]
-    {
-        let start = Instant::now();
-        while unsafe { libc::kill(pid as i32, 0) } == 0 {
-            ensure!(
-                start.elapsed() < Duration::from_secs(60),
-                "Starter 未能退出，原应用未被替换"
-            );
-            thread::sleep(Duration::from_millis(100));
-        }
-        Ok(())
+    let start = Instant::now();
+    while unsafe { libc::kill(pid as i32, 0) } == 0 {
+        ensure!(
+            start.elapsed() < Duration::from_secs(60),
+            "Starter 未能退出，原应用未被替换"
+        );
+        thread::sleep(Duration::from_millis(100));
     }
-    #[cfg(target_os = "windows")]
-    {
-        use windows_sys::Win32::{
-            Foundation::CloseHandle,
-            System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject},
-        };
-        let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
-        if handle.is_null() {
-            return Ok(());
-        }
-        let status = unsafe { WaitForSingleObject(handle, 60000) };
-        unsafe {
-            CloseHandle(handle);
-        }
-        ensure!(status == 0, "Starter 未能退出，原应用未被替换");
-        Ok(())
-    }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    {
-        let _ = pid;
-        anyhow::bail!("当前平台不支持更新助手");
-    }
+    Ok(())
 }
 
 fn apply(plan: &Plan) -> Result<()> {
-    match plan.mode {
-        Mode::Bundle | Mode::Portable => {
-            replace(&plan.destination, &plan.payload, &plan.backup, || {
-                start_and_verify(plan)
-            })
-        }
-        Mode::Msi => {
-            #[cfg(target_os = "windows")]
-            {
-                let log = plan.report.with_file_name("update-msi.log");
-                let status = command("msiexec.exe")
-                    .arg("/i")
-                    .arg(&plan.payload)
-                    .args(["/qn", "/norestart", "/L*v"])
-                    .arg(&log)
-                    .status()?;
-                ensure!(
-                    matches!(status.code(), Some(0 | 3010)),
-                    "MSI 安装失败（{}），日志：{}",
-                    status,
-                    log.display()
-                );
-                start_and_verify(plan)
-            }
-            #[cfg(not(target_os = "windows"))]
-            {
-                anyhow::bail!("当前平台不能安装 MSI");
-            }
-        }
-    }
+    replace(&plan.destination, &plan.payload, &plan.backup, || {
+        start_and_verify(plan)
+    })
 }
 
 /// Rename on the destination filesystem, keeping the previous executable until
@@ -526,19 +341,10 @@ fn replace(
 fn start_and_verify(plan: &Plan) -> Result<()> {
     let health = plan.workspace.join("healthy");
     let _ = fs::remove_file(&health);
-    let mut child = launch(&plan.destination, Some(&health))?;
+    launch(&plan.destination, Some(&health))?;
     let start = Instant::now();
     while !health.exists() {
-        if let Some(child) = &mut child
-            && let Some(status) = child.try_wait()?
-        {
-            anyhow::bail!("新应用提前退出：{status}");
-        }
         if start.elapsed() >= Duration::from_secs(30) {
-            if let Some(child) = &mut child {
-                let _ = child.kill();
-                let _ = child.wait();
-            }
             anyhow::bail!("新应用启动超时，尝试恢复旧版本");
         }
         thread::sleep(Duration::from_millis(100));
@@ -546,25 +352,13 @@ fn start_and_verify(plan: &Plan) -> Result<()> {
     Ok(())
 }
 
-fn launch(destination: &Path, health: Option<&Path>) -> Result<Option<std::process::Child>> {
-    #[cfg(target_os = "macos")]
-    {
-        let mut open = command("/usr/bin/open");
-        open.arg("-n").arg(destination);
-        if let Some(health) = health {
-            open.arg("--args").arg("--update-health").arg(health);
-        }
-        success_blocking(&mut open)?;
-        Ok(None)
+fn launch(destination: &Path, health: Option<&Path>) -> Result<()> {
+    let mut open = command("/usr/bin/open");
+    open.arg("-n").arg(destination);
+    if let Some(health) = health {
+        open.arg("--args").arg("--update-health").arg(health);
     }
-    #[cfg(not(target_os = "macos"))]
-    {
-        let mut app = command(destination);
-        if let Some(health) = health {
-            app.arg("--update-health").arg(health);
-        }
-        Ok(Some(app.spawn()?))
-    }
+    success_blocking(&mut open)
 }
 
 /// Called only once the new process has successfully opened its GPUI window.
@@ -584,7 +378,6 @@ pub fn take_report() -> Option<Status> {
         .with_file_name("update-result.json");
     let report: Report = serde_json::from_slice(&fs::read(&path).ok()?).ok()?;
     let _ = fs::remove_file(path);
-    // On Windows the helper executable was locked during its own cleanup.
     // Only clean directories generated by this updater.
     if report
         .workspace
@@ -604,7 +397,6 @@ pub fn take_report() -> Option<Status> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(target_os = "macos")]
     #[test]
     fn cancellable_install_command_is_stopped_before_it_finishes() {
         let cancelled = AtomicBool::new(false);
@@ -621,7 +413,6 @@ mod tests {
         assert!(setter.1 < Duration::from_secs(2));
     }
 
-    #[cfg(target_os = "macos")]
     #[test]
     fn prepares_a_signed_dmg_and_rejects_wrong_bundle_version() {
         let dir = tempfile::tempdir().unwrap();
@@ -664,7 +455,6 @@ mod tests {
         for version in ["0.4.0", "0.5.0"] {
             let workspace = tempfile::tempdir().unwrap();
             let result = prepare_payload(
-                Mode::Bundle,
                 &package,
                 &destination,
                 version,
@@ -682,39 +472,6 @@ mod tests {
                 "DMG must be detached even after validation failure"
             );
         }
-    }
-
-    #[cfg(target_os = "windows")]
-    #[test]
-    fn portable_preparation_extracts_only_the_executable() {
-        use std::io::Write;
-        use zip::{ZipWriter, write::SimpleFileOptions};
-        let dir = tempfile::tempdir().unwrap();
-        let package = dir.path().join("package.zip");
-        let mut archive = ZipWriter::new(fs::File::create(&package).unwrap());
-        archive
-            .start_file("../escape.txt", SimpleFileOptions::default())
-            .unwrap();
-        archive.write_all(b"ignored").unwrap();
-        archive
-            .start_file("Starter.exe", SimpleFileOptions::default())
-            .unwrap();
-        archive.write_all(b"new executable").unwrap();
-        archive.finish().unwrap();
-        let destination = dir.path().join("Starter.exe");
-        fs::write(&destination, b"old").unwrap();
-        let (payload, _stage) = prepare_payload(
-            Mode::Portable,
-            &package,
-            &destination,
-            "0.4.0",
-            dir.path(),
-            &AtomicBool::new(false),
-        )
-        .unwrap();
-        assert_eq!(fs::read(&payload).unwrap(), b"new executable");
-        assert_eq!(fs::read(&destination).unwrap(), b"old");
-        assert!(!dir.path().join("escape.txt").exists());
     }
 
     #[test]

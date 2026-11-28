@@ -71,51 +71,10 @@ jobs:
           path: dist/*.dmg
           if-no-files-found: error
 
-  windows:
-    name: Windows x86_64
-    # Windows packaging is deferred for 0.10.0; later tags use the normal job.
-    if: github.ref_name != 'v0.10.0'
-    runs-on: windows-latest
-    steps:
-      - name: Check out source
-        uses: actions/checkout@v4
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
-
-      - uses: Swatinem/rust-cache@v2
-
-      - name: Install .NET for WiX
-        uses: actions/setup-dotnet@v4
-        with:
-          dotnet-version: '8.0.x'
-
-      - name: Build and package MSI and ZIP
-        shell: pwsh
-        run: |
-          $version = "${{ github.ref_name }}".TrimStart("v")
-          ./scripts/package-windows.ps1 -Version $version -OutputDirectory dist
-
-      - name: Verify MSI installation and uninstallation
-        shell: pwsh
-        run: |
-          $msi = (Get-ChildItem dist/*.msi).FullName
-          ./scripts/test-windows-installer.ps1 -MsiPath $msi
-
-      - name: Upload Windows artifact
-        uses: actions/upload-artifact@v4
-        with:
-          name: Starter-windows-x86_64
-          path: |
-            dist/*.msi
-            dist/*.zip
-          if-no-files-found: error
-
   publish:
     name: Publish GitHub Release
     runs-on: ubuntu-latest
-    needs: [macos, windows]
-    if: ${{ always() && needs.macos.result == 'success' && (needs.windows.result == 'success' || needs.windows.result == 'skipped') }}
+    needs: [macos]
     steps:
       - name: Check out release notes
         uses: actions/checkout@v4

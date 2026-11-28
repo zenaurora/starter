@@ -174,7 +174,6 @@ impl Report {
     }
 }
 
-#[cfg(target_os = "macos")]
 fn quit(row: &ProcessUsage, processes: &[&ProcessIdentity], report: &mut Report) -> Result<()> {
     use objc2::{class, msg_send, rc::Retained, runtime::AnyObject};
     use objc2_foundation::NSURL;
@@ -221,7 +220,6 @@ fn quit(row: &ProcessUsage, processes: &[&ProcessIdentity], report: &mut Report)
     Ok(())
 }
 
-#[cfg(target_os = "macos")]
 fn signal(action: Action, process: &ProcessIdentity) -> Result<()> {
     let signal = match action {
         Action::Terminate => libc::SIGTERM,
@@ -232,137 +230,6 @@ fn signal(action: Action, process: &ProcessIdentity) -> Result<()> {
         return Err(std::io::Error::last_os_error().into());
     }
     Ok(())
-}
-
-#[cfg(target_os = "windows")]
-mod windows {
-    use super::*;
-    use std::{ffi::OsString, os::windows::ffi::OsStringExt};
-    use windows_sys::Win32::{
-        Foundation::{CloseHandle, FILETIME, HANDLE, HWND, LPARAM},
-        System::Threading::{
-            GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
-            QueryFullProcessImageNameW, TerminateProcess,
-        },
-        UI::WindowsAndMessaging::{
-            EnumWindows, GW_OWNER, GetWindow, GetWindowThreadProcessId, IsWindowVisible,
-            PostMessageW, WM_CLOSE,
-        },
-    };
-
-    struct Handle(HANDLE);
-    impl Drop for Handle {
-        fn drop(&mut self) {
-            unsafe { CloseHandle(self.0) };
-        }
-    }
-
-    fn process_handle(process: &ProcessIdentity, terminate: bool) -> Result<Handle> {
-        let rights =
-            PROCESS_QUERY_LIMITED_INFORMATION | if terminate { PROCESS_TERMINATE } else { 0 };
-        let handle = Handle(unsafe { OpenProcess(rights, 0, process.pid) });
-        if handle.0.is_null() {
-            return Err(std::io::Error::last_os_error().into());
-        }
-        let mut created = FILETIME::default();
-        let mut exited = FILETIME::default();
-        let mut kernel = FILETIME::default();
-        let mut user = FILETIME::default();
-        if unsafe { GetProcessTimes(handle.0, &mut created, &mut exited, &mut kernel, &mut user) }
-            == 0
-        {
-            return Err(std::io::Error::last_os_error().into());
-        }
-        let started = ((u64::from(created.dwHighDateTime) << 32)
-            | u64::from(created.dwLowDateTime))
-            / 10_000_000;
-        let mut image = vec![0u16; 32768];
-        let mut length = image.len() as u32;
-        if unsafe { QueryFullProcessImageNameW(handle.0, 0, image.as_mut_ptr(), &mut length) } == 0
-        {
-            return Err(std::io::Error::last_os_error().into());
-        }
-        let exe = PathBuf::from(OsString::from_wide(&image[..length as usize]));
-        if started.checked_sub(11_644_473_600) != Some(process.start_time)
-            || process.exe.as_ref() != Some(&exe)
-        {
-            bail!("进程身份已变化");
-        }
-        Ok(handle)
-    }
-
-    pub(super) fn signal(action: Action, process: &ProcessIdentity) -> Result<()> {
-        if action == Action::Terminate {
-            bail!("Windows 不支持 SIGTERM，请使用“退出”或“强制退出”");
-        }
-        // Retain the verified kernel handle through termination so PID reuse
-        // between checking and acting cannot redirect the request.
-        let handle = process_handle(process, true)?;
-        if unsafe { TerminateProcess(handle.0, 1) } == 0 {
-            return Err(std::io::Error::last_os_error().into());
-        }
-        Ok(())
-    }
-
-    pub(super) fn quit(
-        _: &ProcessUsage,
-        processes: &[&ProcessIdentity],
-        report: &mut Report,
-    ) -> Result<()> {
-        struct Context<'a> {
-            processes: &'a [&'a ProcessIdentity],
-            report: &'a mut Report,
-        }
-        unsafe extern "system" fn visit(window: HWND, data: LPARAM) -> i32 {
-            let context = unsafe { &mut *(data as *mut Context<'_>) };
-            if unsafe { IsWindowVisible(window) } == 0
-                || !unsafe { GetWindow(window, GW_OWNER) }.is_null()
-            {
-                return 1;
-            }
-            let mut pid = 0;
-            unsafe { GetWindowThreadProcessId(window, &mut pid) };
-            let Some(process) = context.processes.iter().find(|p| p.pid == pid) else {
-                return 1;
-            };
-            let result = (|| {
-                let _handle = process_handle(process, false)?;
-                // Recheck the window's owner immediately before posting.
-                let mut current_pid = 0;
-                unsafe { GetWindowThreadProcessId(window, &mut current_pid) };
-                if current_pid != pid {
-                    bail!("窗口所属进程已变化");
-                }
-                if unsafe { PostMessageW(window, WM_CLOSE, 0, 0) } == 0 {
-                    return Err(std::io::Error::last_os_error().into());
-                }
-                Ok(())
-            })();
-            context.report.record(pid, result);
-            1
-        }
-        let mut context = Context { processes, report };
-        if unsafe { EnumWindows(Some(visit), &mut context as *mut _ as LPARAM) } == 0 {
-            return Err(std::io::Error::last_os_error().into());
-        }
-        if context.report.sent.is_empty() && context.report.errors.is_empty() {
-            bail!("未找到可关闭的应用窗口，请使用“强制退出”");
-        }
-        Ok(())
-    }
-}
-
-#[cfg(target_os = "windows")]
-use windows::{quit, signal};
-
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
-fn quit(_: &ProcessUsage, _: &[&ProcessIdentity], _: &mut Report) -> Result<()> {
-    bail!("当前平台不支持退出应用");
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
-fn signal(_: Action, _: &ProcessIdentity) -> Result<()> {
-    bail!("当前平台不支持终止进程");
 }
 
 #[cfg(test)]
@@ -449,10 +316,8 @@ mod tests {
         );
     }
 
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
     struct Fixture(std::process::Child);
 
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
     impl Drop for Fixture {
         fn drop(&mut self) {
             let _ = self.0.kill();
@@ -460,17 +325,9 @@ mod tests {
         }
     }
 
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
     fn fixture() -> (Fixture, ProcessUsage) {
-        #[cfg(target_os = "macos")]
         let child = std::process::Command::new("/bin/sleep")
             .arg("60")
-            .spawn()
-            .unwrap();
-        #[cfg(target_os = "windows")]
-        let child = std::process::Command::new("ping.exe")
-            .args(["-n", "60", "127.0.0.1"])
-            .stdout(std::process::Stdio::null())
             .spawn()
             .unwrap();
         let fixture = Fixture(child);
@@ -502,7 +359,6 @@ mod tests {
         }
     }
 
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
     #[test]
     fn stale_snapshot_does_not_signal_a_live_fixture() {
         let (mut fixture, mut target) = fixture();
@@ -515,7 +371,6 @@ mod tests {
         assert!(fixture.0.try_wait().unwrap().is_none());
     }
 
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
     #[test]
     fn force_quit_terminates_only_a_selected_child_fixture() {
         let (mut selected, mut target) = fixture();
@@ -535,7 +390,6 @@ mod tests {
         }
     }
 
-    #[cfg(target_os = "macos")]
     #[test]
     fn terminate_sends_sigterm_and_quit_refuses_background_fixture() {
         let (mut fixture, target) = fixture();

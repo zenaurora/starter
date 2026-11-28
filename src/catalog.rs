@@ -74,7 +74,6 @@ fn visit(dir: &Path, depth: usize, seen: &mut HashSet<PathBuf>, catalog: &mut Ca
 
 /// Keep the bundle filename as the stable display/config name, but also index
 /// the app's own display names and Chinese localizations (independent of OS language).
-#[cfg(target_os = "macos")]
 fn localized_names(path: &Path) -> Vec<String> {
     objc2::rc::autoreleasepool(|_| {
         let contents = path.join("Contents");
@@ -100,7 +99,6 @@ fn localized_names(path: &Path) -> Vec<String> {
     })
 }
 
-#[cfg(target_os = "macos")]
 fn plist_names(path: &Path) -> Vec<String> {
     use objc2_foundation::{
         NSData, NSDictionary, NSPropertyListMutabilityOptions, NSPropertyListSerialization,
@@ -139,44 +137,24 @@ fn plist_names(path: &Path) -> Vec<String> {
         .collect()
 }
 
-#[cfg(not(target_os = "macos"))]
-fn localized_names(_: &Path) -> Vec<String> {
-    Vec::new()
-}
-
 fn is_application(path: &Path) -> bool {
     let extension = path.extension().and_then(|x| x.to_str()).unwrap_or("");
-    if cfg!(target_os = "macos") {
-        extension.eq_ignore_ascii_case("app") && path.is_dir()
-    } else {
-        matches!(
-            extension.to_ascii_lowercase().as_str(),
-            "lnk" | "exe" | "appref-ms"
-        )
-    }
+    extension.eq_ignore_ascii_case("app") && path.is_dir()
 }
 
 fn application_roots() -> Vec<PathBuf> {
-    if cfg!(target_os = "macos") {
-        let mut roots = vec![
-            PathBuf::from("/Applications"),
-            PathBuf::from("/System/Applications"),
-            PathBuf::from("/System/Library/CoreServices/Applications"),
-        ];
-        if let Some(home) = dirs::home_dir() {
-            roots.push(home.join("Applications"));
-        }
-        roots
-    } else {
-        ["APPDATA", "PROGRAMDATA"]
-            .into_iter()
-            .filter_map(std::env::var_os)
-            .map(|base| PathBuf::from(base).join("Microsoft/Windows/Start Menu/Programs"))
-            .collect()
+    let mut roots = vec![
+        PathBuf::from("/Applications"),
+        PathBuf::from("/System/Applications"),
+        PathBuf::from("/System/Library/CoreServices/Applications"),
+    ];
+    if let Some(home) = dirs::home_dir() {
+        roots.push(home.join("Applications"));
     }
+    roots
 }
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::{config::Config, search};

@@ -162,22 +162,14 @@ fn release_status(body: &str, current: &str) -> Result<Status> {
     })
 }
 
-fn select_asset<'a>(
-    assets: &'a [Asset],
-    version: &str,
-    os: &str,
-    arch: &str,
-    installed: bool,
-) -> Result<&'a Asset> {
+fn select_asset<'a>(assets: &'a [Asset], version: &str, os: &str, arch: &str) -> Result<&'a Asset> {
     ensure!(
         Version::parse(version)?.to_string() == version,
         "版本号不规范"
     );
-    let (platform, extension) = match (os, arch, installed) {
-        ("macos", "aarch64", _) => ("macos-arm64", "dmg"),
-        ("macos", "x86_64", _) => ("macos-x86_64", "dmg"),
-        ("windows", "x86_64", true) => ("windows-x86_64", "msi"),
-        ("windows", "x86_64", false) => ("windows-x86_64", "zip"),
+    let (platform, extension) = match (os, arch) {
+        ("macos", "aarch64") => ("macos-arm64", "dmg"),
+        ("macos", "x86_64") => ("macos-x86_64", "dmg"),
         _ => anyhow::bail!("暂不支持当前系统架构自动更新"),
     };
     let name = format!("Starter-{version}-{platform}.{extension}");
@@ -311,33 +303,26 @@ mod tests {
     }
 
     #[test]
-    fn chooses_exact_architecture_and_installation_type() {
+    fn chooses_exact_macos_architecture() {
         let assets = vec![
             asset("0.4.0", "macos-arm64", "dmg", b"mac"),
             asset("0.4.0", "macos-x86_64", "dmg", b"intel"),
-            asset("0.4.0", "windows-x86_64", "msi", b"msi"),
-            asset("0.4.0", "windows-x86_64", "zip", b"zip"),
         ];
-        for (os, arch, installed, index) in [
-            ("macos", "aarch64", false, 0),
-            ("macos", "x86_64", false, 1),
-            ("windows", "x86_64", true, 2),
-            ("windows", "x86_64", false, 3),
-        ] {
+        for (os, arch, index) in [("macos", "aarch64", 0), ("macos", "x86_64", 1)] {
             assert_eq!(
-                select_asset(&assets, "0.4.0", os, arch, installed).unwrap(),
+                select_asset(&assets, "0.4.0", os, arch).unwrap(),
                 &assets[index]
             );
         }
-        assert!(select_asset(&assets, "0.4.1", "macos", "aarch64", false).is_err());
+        assert!(select_asset(&assets, "0.4.1", "macos", "aarch64").is_err());
         {
             let mut tampered = assets.clone();
             tampered[0].browser_download_url = "https://example.com/evil".into();
-            assert!(select_asset(&tampered, "0.4.0", "macos", "aarch64", false).is_err());
+            assert!(select_asset(&tampered, "0.4.0", "macos", "aarch64").is_err());
         }
         let mut tampered = assets;
         tampered[0].digest = None;
-        assert!(select_asset(&tampered, "0.4.0", "macos", "aarch64", false).is_err());
+        assert!(select_asset(&tampered, "0.4.0", "macos", "aarch64").is_err());
     }
 
     #[test]

@@ -221,7 +221,7 @@ impl Launcher {
             }
         }
         // Buttons handle Space and Enter. A signal confirmation requires an
-        // explicit click, Space on its button, or Cmd/Ctrl+Enter.
+        // explicit click, Space on its button, or Cmd+Enter.
         let confirming = self
             .monitor_actions
             .as_ref()
@@ -388,11 +388,7 @@ impl Launcher {
         let theme = cx.theme();
         let mut content = div().flex().flex_col().gap_1();
         if let Some(action) = actions.confirmation {
-            let shortcut = if cfg!(target_os = "macos") {
-                "⌘ Enter"
-            } else {
-                "Ctrl+Enter"
-            };
+            let shortcut = "⌘ Enter";
             content = content.p_2().gap_3()
                 .child(div().text_size(px(13.)).font_weight(FontWeight::SEMIBOLD)
                     .child(format!("{}这组进程？", action.label())))
@@ -431,11 +427,7 @@ impl Launcher {
                         .justify_start()
                         .ghost()
                         .small()
-                        .label(if cfg!(target_os = "macos") {
-                            "在 Finder 中显示"
-                        } else {
-                            "在文件管理器中显示"
-                        })
+                        .label("在 Finder 中显示")
                         .disabled(path.is_none())
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.reveal_monitor_path(path.clone(), window, cx)
@@ -456,11 +448,10 @@ impl Launcher {
                 )
                 .child(div().h(px(1.)).my_1().bg(theme.border));
             content = content.child(menu_section_label("进程控制", theme.muted_foreground));
-            let can_quit = cfg!(target_os = "windows")
-                || target
-                    .path
-                    .as_ref()
-                    .is_some_and(|p| p.extension().is_some_and(|e| e == "app"));
+            let can_quit = target
+                .path
+                .as_ref()
+                .is_some_and(|p| p.extension().is_some_and(|e| e == "app"));
             for (action, label, detail) in [
                 (Action::Quit, "退出应用", "正常退出，允许应用提示保存或取消"),
                 (
@@ -470,9 +461,6 @@ impl Launcher {
                 ),
                 (Action::ForceQuit, "强制退出…", "立即终止，未保存内容会丢失"),
             ] {
-                if action == Action::Terminate && cfg!(target_os = "windows") {
-                    continue;
-                }
                 content = content.child(
                     Button::new(match action {
                         Action::Quit => "monitor-quit",
@@ -810,11 +798,7 @@ impl Launcher {
                     .gap_1()
                     .text_size(px(10.))
                     .text_color(theme.muted_foreground)
-                    .child(if cfg!(target_os = "macos") {
-                        "↑↓ 选择 · Enter / ⌘K 操作 · ⌘Enter 定位 · Shift Enter 复制路径"
-                    } else {
-                        "↑↓ 选择 · Enter / Ctrl+K 操作 · Ctrl+Enter 定位 · Shift Enter 复制路径"
-                    })
+                    .child("↑↓ 选择 · Enter / ⌘K 操作 · ⌘Enter 定位 · Shift Enter 复制路径")
                     .child(self.status.clone()),
             )
             .when(self.monitor_actions.is_some(), |screen| {

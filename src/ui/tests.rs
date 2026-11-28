@@ -44,11 +44,8 @@ fn fixture(cx: &mut TestAppContext) -> (WindowHandle<Root>, Entity<Launcher>) {
                         workbench: None,
                         active_view: ActiveView::Launcher,
                         workbench_subscription: None,
-                        #[cfg(target_os = "macos")]
                         software_panel: None,
-                        #[cfg(target_os = "macos")]
                         software_inventory: Default::default(),
-                        #[cfg(target_os = "macos")]
                         software_subscription: None,
                         error_dialog: None,
                         error_dialog_subscription: None,
@@ -73,9 +70,7 @@ fn fixture(cx: &mut TestAppContext) -> (WindowHandle<Root>, Entity<Launcher>) {
                         uninstall_targets: vec![],
                         uninstall_confirmation: None,
                         uninstall_busy: false,
-                        #[cfg(target_os = "macos")]
                         uninstall_task: None,
-                        #[cfg(target_os = "macos")]
                         uninstall_task_subscription: None,
                         power_confirmation: None,
                         power_busy: false,
@@ -160,7 +155,6 @@ fn slash_lists_component_entries_without_searching_apps(cx: &mut TestAppContext)
                     this.results.iter().map(|c| &c.id).collect::<Vec<_>>()
                 );
             }
-            #[cfg(target_os = "macos")]
             assert!(
                 this.results
                     .iter()
@@ -313,7 +307,6 @@ fn workbench_search_opens_with_seed_and_escape_returns_to_launcher(cx: &mut Test
     }
 }
 
-#[cfg(target_os = "macos")]
 #[gpui_kit::test]
 fn uninstall_task_preserves_focus_keys_output_and_reopen_state(cx: &mut TestAppContext) {
     let (handle, launcher) = fixture(cx);
@@ -1082,9 +1075,6 @@ fn monitor_destructive_actions_require_confirmation_and_ignore_plain_or_held_ent
     cx.update_window(handle.into(), |_, window, cx| {
         window.press("enter", cx);
         for action in ["monitor-terminate", "monitor-force-quit"] {
-            if cfg!(target_os = "windows") && action == "monitor-terminate" {
-                continue;
-            }
             let task_count = launcher.read(cx)._tasks.len();
             let status = launcher.read(cx).status.clone();
             window.click(action, cx);
@@ -1107,12 +1097,7 @@ fn monitor_destructive_actions_require_confirmation_and_ignore_plain_or_held_ent
             window.press("enter", cx);
             window.dispatch_event(
                 KeyDownEvent {
-                    keystroke: Keystroke::parse(if cfg!(target_os = "macos") {
-                        "cmd-enter"
-                    } else {
-                        "ctrl-enter"
-                    })
-                    .unwrap(),
+                    keystroke: Keystroke::parse("cmd-enter").unwrap(),
                     is_held: true,
                     prefer_character_input: false,
                 }

@@ -44,40 +44,22 @@ pub enum Setting {
     Privacy,
 }
 impl Setting {
-    pub fn url(self, macos: bool) -> &'static str {
-        if macos {
-            // Legacy pane identifiers also redirect to the corresponding modern
-            // System Settings pages, and keep macOS 12 support.
-            match self {
-                Self::Bluetooth => "x-apple.systempreferences:com.apple.preferences.Bluetooth",
-                Self::Display => "x-apple.systempreferences:com.apple.preference.displays",
-                Self::Sound => "x-apple.systempreferences:com.apple.preference.sound",
-                Self::Battery => "x-apple.systempreferences:com.apple.preference.battery",
-                Self::Wifi | Self::Network => {
-                    "x-apple.systempreferences:com.apple.preference.network"
-                }
-                Self::Keyboard => "x-apple.systempreferences:com.apple.preference.keyboard",
-                Self::Notifications => {
-                    "x-apple.systempreferences:com.apple.preference.notifications"
-                }
-                Self::Privacy => "x-apple.systempreferences:com.apple.preference.security?Privacy",
-            }
-        } else {
-            match self {
-                Self::Bluetooth => "ms-settings:bluetooth",
-                Self::Display => "ms-settings:display",
-                Self::Sound => "ms-settings:sound",
-                Self::Battery => "ms-settings:batterysaver",
-                Self::Wifi => "ms-settings:network-wifi",
-                Self::Network => "ms-settings:network-status",
-                Self::Keyboard => "ms-settings:typing",
-                Self::Notifications => "ms-settings:notifications",
-                Self::Privacy => "ms-settings:privacy",
-            }
+    pub fn url(self) -> &'static str {
+        // Legacy pane identifiers redirect to modern System Settings pages,
+        // and keep macOS 12 support.
+        match self {
+            Self::Bluetooth => "x-apple.systempreferences:com.apple.preferences.Bluetooth",
+            Self::Display => "x-apple.systempreferences:com.apple.preference.displays",
+            Self::Sound => "x-apple.systempreferences:com.apple.preference.sound",
+            Self::Battery => "x-apple.systempreferences:com.apple.preference.battery",
+            Self::Wifi | Self::Network => "x-apple.systempreferences:com.apple.preference.network",
+            Self::Keyboard => "x-apple.systempreferences:com.apple.preference.keyboard",
+            Self::Notifications => "x-apple.systempreferences:com.apple.preference.notifications",
+            Self::Privacy => "x-apple.systempreferences:com.apple.preference.security?Privacy",
         }
     }
     pub fn open(self) -> Result<()> {
-        native::open_settings(self.url(cfg!(target_os = "macos")))
+        native::open_settings(self.url())
     }
 }
 
@@ -147,7 +129,6 @@ const COMMANDS: &[Command] = &[
         ],
         action: Action::Ports,
     },
-    #[cfg(target_os = "macos")]
     Command {
         id: "software-updates",
         shortcut: "/update",
@@ -164,7 +145,6 @@ const COMMANDS: &[Command] = &[
         ],
         action: Action::SoftwareUpdates,
     },
-    #[cfg(target_os = "macos")]
     Command {
         id: "software-updates-all",
         shortcut: "/all",
@@ -533,14 +513,26 @@ mod tests {
         assert_eq!(resolve("command:shutdown && arbitrary"), None);
     }
     #[test]
-    fn settings_use_platform_specific_urls() {
-        assert_eq!(Setting::Bluetooth.url(false), "ms-settings:bluetooth");
+    fn settings_open_macos_system_preferences() {
         assert!(
-            Setting::Display
-                .url(true)
+            Setting::Bluetooth
+                .url()
                 .starts_with("x-apple.systempreferences:")
         );
-        assert_eq!(Setting::Sound.url(false), "ms-settings:sound");
-        assert_eq!(Setting::Battery.url(false), "ms-settings:batterysaver");
+        assert!(
+            Setting::Display
+                .url()
+                .starts_with("x-apple.systempreferences:")
+        );
+        assert!(
+            Setting::Sound
+                .url()
+                .starts_with("x-apple.systempreferences:")
+        );
+        assert!(
+            Setting::Battery
+                .url()
+                .starts_with("x-apple.systempreferences:")
+        );
     }
 }

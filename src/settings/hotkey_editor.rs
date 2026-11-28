@@ -23,7 +23,7 @@ impl SelectItem for KeyChoice {
     fn matches(&self, query: &str) -> bool {
         let query = query.to_lowercase();
         let aliases = match self.value.as_str() {
-            "Super" => "cmd command win windows super",
+            "Super" => "cmd command super",
             "Alt" => "alt option",
             "Ctrl" => "ctrl control",
             _ => "",
@@ -230,21 +230,9 @@ impl Render for HotkeyEditor {
 
 pub(super) fn key_label(value: &str) -> String {
     match value {
-        "Super" => {
-            if cfg!(target_os = "macos") {
-                "Cmd ⌘"
-            } else {
-                "Win ⊞"
-            }
-        }
+        "Super" => "Cmd ⌘",
         "Ctrl" => "Ctrl",
-        "Alt" => {
-            if cfg!(target_os = "macos") {
-                "Option ⌥"
-            } else {
-                "Alt"
-            }
-        }
+        "Alt" => "Option ⌥",
         "Shift" => "Shift ⇧",
         "ArrowUp" => "↑ Up",
         "ArrowDown" => "↓ Down",

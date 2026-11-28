@@ -36,10 +36,7 @@ impl Icons {
             .name("starter-icons".into())
             .spawn(move || {
                 while let Ok(path) = requests.recv_blocking() {
-                    #[cfg(target_os = "macos")]
                     let image = objc2::rc::autoreleasepool(|_| load(&path));
-                    #[cfg(not(target_os = "macos"))]
-                    let image = load(&path);
                     if results.send_blocking(Loaded { path, image }).is_err() {
                         break;
                     }

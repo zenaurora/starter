@@ -17,7 +17,7 @@ pub fn parse(value: &str) -> Result<HotKey> {
     let canonical = value
         .split('+')
         .map(|part| match part.trim().to_lowercase().as_str() {
-            "cmd" | "command" | "win" | "windows" => "Super".to_string(),
+            "cmd" | "command" => "Super".to_string(),
             "option" => "Alt".to_string(),
             _ => part.trim().to_string(),
         })
@@ -56,7 +56,7 @@ pub fn compose(parts: &[String]) -> Result<String> {
     let mut key = None;
     for part in parts {
         let modifier = match part.to_lowercase().as_str() {
-            "cmd" | "command" | "super" | "win" | "windows" => Some("Super"),
+            "cmd" | "command" | "super" => Some("Super"),
             "ctrl" | "control" => Some("Ctrl"),
             "alt" | "option" => Some("Alt"),
             "shift" => Some("Shift"),
@@ -74,7 +74,7 @@ pub fn compose(parts: &[String]) -> Result<String> {
     }
     ensure!(
         !modifiers.is_empty(),
-        "请至少选择一个 Cmd/Win、Ctrl、Option/Alt 或 Shift"
+        "请至少选择一个 Cmd、Ctrl、Option 或 Shift"
     );
     let key = key.context("请选择一个普通按键，例如 K、Space 或 F1")?;
     let mut result = ["Super", "Ctrl", "Alt", "Shift"]
@@ -113,7 +113,7 @@ pub fn bindings(config: &Config) -> Result<Vec<(HotKey, Action)>> {
     for (key, action) in &bindings {
         ensure!(
             !key.mods.is_empty(),
-            "全局快捷键必须包含 Cmd/Win、Ctrl、Alt 或 Shift：{key}"
+            "全局快捷键必须包含 Cmd、Ctrl、Option 或 Shift：{key}"
         );
         ensure!(seen.insert(key.id(), action).is_none(), "快捷键重复：{key}");
     }
@@ -222,7 +222,7 @@ mod tests {
         for value in [
             "Option+Space",
             "Cmd+Shift+K",
-            "Win+Ctrl+Alt+Shift+F12",
+            "Cmd+Ctrl+Option+Shift+F12",
             "Ctrl+Numpad1",
             "Cmd+Equal",
         ] {

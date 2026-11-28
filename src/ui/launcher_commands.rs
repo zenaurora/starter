@@ -180,10 +180,7 @@ impl Launcher {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        #[cfg(target_os = "macos")]
-        {
-            self.hide_software_panel();
-        }
+        self.hide_software_panel();
         if self.has_uninstall_task()
             || self.active_view == ActiveView::Reminder
             || self.power_busy
@@ -332,11 +329,7 @@ impl Launcher {
     pub(super) fn power_dialog(&self, cx: &Context<Self>) -> AnyElement {
         let power = self.power_confirmation.unwrap();
         let theme = cx.theme();
-        let shortcut = if cfg!(target_os = "macos") {
-            "⌘ Enter"
-        } else {
-            "Ctrl+Enter"
-        };
+        let shortcut = "⌘ Enter";
         div()
             .size_full()
             .bg(theme.background)

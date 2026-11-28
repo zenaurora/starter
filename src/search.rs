@@ -155,8 +155,8 @@ pub fn app_candidates(apps: &[Application], config: &Config) -> Vec<Candidate> {
 
 pub(crate) fn app_aliases(app: &Application, config: &Config) -> Vec<String> {
     let mut aliases = app.aliases.clone();
-    // Some Windows shortcuts and apps without localized metadata use English
-    // names only. These exact-name aliases also work for existing configurations.
+    // Some app shortcuts and apps without localized metadata use English names
+    // only. These exact-name aliases also work for existing configurations.
     for name in std::iter::once(&app.name).chain(&app.aliases) {
         let chinese: &[&str] = match name.to_lowercase().as_str() {
             "wechat" | "weixin" => &["微信"],

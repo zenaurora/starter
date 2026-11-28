@@ -27,18 +27,8 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             theme: ThemeName::default(),
-            monospace_font: if cfg!(target_os = "macos") {
-                "Menlo"
-            } else {
-                "Consolas"
-            }
-            .into(),
-            launcher_hotkey: if cfg!(target_os = "macos") {
-                "Alt+Space"
-            } else {
-                "Ctrl+Space"
-            }
-            .into(),
+            monospace_font: "Menlo".into(),
+            launcher_hotkey: "Alt+Space".into(),
             launch_at_login: false,
             auto_check_updates: true,
             clipboard_history: true,

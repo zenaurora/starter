@@ -2,13 +2,10 @@ mod error_dialog;
 mod launcher_commands;
 mod monitor_panel;
 mod reminder_panel;
-#[cfg(target_os = "macos")]
 mod software_panel;
-#[cfg(target_os = "macos")]
 mod task_terminal;
 #[cfg(test)]
 mod tests;
-#[cfg(target_os = "macos")]
 mod uninstall_task;
 mod workbench;
 
@@ -60,9 +57,7 @@ enum ActiveView {
     Launcher,
     Settings,
     Workbench,
-    #[cfg(target_os = "macos")]
     SoftwareUpdates,
-    #[cfg(target_os = "macos")]
     UninstallTask,
     PowerConfirmation,
     Reminder,
@@ -80,11 +75,8 @@ pub struct Launcher {
     workbench: Option<Entity<workbench::Workbench>>,
     active_view: ActiveView,
     workbench_subscription: Option<Subscription>,
-    #[cfg(target_os = "macos")]
     software_panel: Option<Entity<software_panel::SoftwarePanel>>,
-    #[cfg(target_os = "macos")]
     software_inventory: std::sync::Arc<starter::software_updates::Inventory>,
-    #[cfg(target_os = "macos")]
     software_subscription: Option<Subscription>,
     error_dialog: Option<Entity<ErrorDialog>>,
     error_dialog_subscription: Option<Subscription>,
@@ -109,9 +101,7 @@ pub struct Launcher {
     uninstall_targets: Vec<uninstall::Target>,
     uninstall_confirmation: Option<uninstall::Target>,
     uninstall_busy: bool,
-    #[cfg(target_os = "macos")]
     uninstall_task: Option<Entity<uninstall_task::TaskPanel>>,
-    #[cfg(target_os = "macos")]
     uninstall_task_subscription: Option<Subscription>,
     power_confirmation: Option<Power>,
     power_busy: bool,
@@ -270,7 +260,6 @@ impl Launcher {
                     if this
                         .update_in(cx, |this, _, cx| {
                             this.icons.insert(icon);
-                            #[cfg(target_os = "macos")]
                             if let Some(panel) = &this.software_panel {
                                 panel.update(cx, |_, cx| cx.notify());
                             }
@@ -388,11 +377,8 @@ impl Launcher {
             workbench: None,
             active_view,
             workbench_subscription: None,
-            #[cfg(target_os = "macos")]
             software_panel: None,
-            #[cfg(target_os = "macos")]
             software_inventory: Default::default(),
-            #[cfg(target_os = "macos")]
             software_subscription: None,
             error_dialog,
             error_dialog_subscription,
@@ -412,9 +398,7 @@ impl Launcher {
             uninstall_targets: Vec::new(),
             uninstall_confirmation: None,
             uninstall_busy: false,
-            #[cfg(target_os = "macos")]
             uninstall_task: None,
-            #[cfg(target_os = "macos")]
             uninstall_task_subscription: None,
             power_confirmation: None,
             power_busy: false,
@@ -480,7 +464,6 @@ impl Launcher {
         this
     }
 
-    #[cfg(target_os = "macos")]
     pub(super) fn hide_software_panel(&mut self) {
         if self.active_view == ActiveView::SoftwareUpdates {
             self.return_to_launcher_view();
@@ -534,7 +517,6 @@ impl Launcher {
             }
             return;
         }
-        #[cfg(target_os = "macos")]
         if self.active_view == ActiveView::SoftwareUpdates
             && let Some(panel) = &self.software_panel
         {
@@ -543,7 +525,6 @@ impl Launcher {
             }
             return;
         }
-        #[cfg(target_os = "macos")]
         if self.active_view == ActiveView::UninstallTask
             && let Some(task) = &self.uninstall_task
         {
@@ -868,17 +849,9 @@ impl Launcher {
     }
 
     fn has_uninstall_task(&self) -> bool {
-        #[cfg(target_os = "macos")]
-        {
-            self.uninstall_task.is_some()
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            false
-        }
+        self.uninstall_task.is_some()
     }
 
-    #[cfg(target_os = "macos")]
     fn close_uninstall_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.uninstall_task = None;
         self.uninstall_task_subscription = None;
@@ -887,7 +860,6 @@ impl Launcher {
         cx.notify();
     }
 
-    #[cfg(target_os = "macos")]
     fn start_mole_uninstall(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.uninstall_busy || self.has_uninstall_task() {
             return;
@@ -943,12 +915,10 @@ impl Launcher {
                 this.input.update(cx, |input, cx| input.focus(window, cx));
                 match result {
                     Ok(message) => {
-                        if cfg!(target_os = "macos") {
-                            this.uninstall_targets.retain(|target| target.id != id);
-                            this.catalog.apps.retain(|app| app.id != id);
-                            this.candidates.retain(|candidate| candidate.id != id);
-                            this.search(cx);
-                        }
+                        this.uninstall_targets.retain(|target| target.id != id);
+                        this.catalog.apps.retain(|app| app.id != id);
+                        this.candidates.retain(|candidate| candidate.id != id);
+                        this.search(cx);
                         this.status = message;
                     }
                     Err(error) => this.status = format!("卸载失败：{error:#}"),
@@ -989,9 +959,7 @@ impl Launcher {
                         div()
                             .text_size(px(13.))
                             .line_height(relative(1.6))
-                            .child(if cfg!(target_os = "macos") {
-                                "使用 Mole 查看并清理关联文件，确认和执行过程会显示在 Starter 内。仅移到废纸篓会保留配置和个人数据。".to_string()
-                            } else { target.description() }),
+                        .child("使用 Mole 查看并清理关联文件，确认和执行过程会显示在 Starter 内。仅移到废纸篓会保留配置和个人数据。"),
                     )
                     .when(self.uninstall_busy, |body| body.child("正在处理…"))
                     .when(!self.uninstall_busy, |body| {
@@ -1013,23 +981,13 @@ impl Launcher {
                                 )
                                 .child(
                                     Button::new("confirm-uninstall")
-                                        .label(if cfg!(target_os = "macos") {
-                                            "确认移到废纸篓"
-                                        } else {
-                                            "确认启动卸载"
-                                        })
-                                        .when(!cfg!(target_os = "macos"), |button| button.primary())
+                                        .label("确认移到废纸篓")
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.confirm_uninstall(window, cx)
                                         })),
                                 )
-                                .map(|buttons| {
-                                    #[cfg(target_os = "macos")]
-                                    { buttons.child(Button::new("mole-uninstall").label("卸载并清理关联文件").primary()
-                                        .on_click(cx.listener(|this, _, window, cx| this.start_mole_uninstall(window, cx)))) }
-                                    #[cfg(not(target_os = "macos"))]
-                                    { buttons }
-                                }),
+                                .child(Button::new("mole-uninstall").label("卸载并清理关联文件").primary()
+                                    .on_click(cx.listener(|this, _, window, cx| this.start_mole_uninstall(window, cx)))),
                         )
                     }),
             )
@@ -1074,7 +1032,6 @@ impl Launcher {
                     Ok(config) => {
                         appearance::apply(config.theme, &config, window, cx);
                         self.config = config;
-                        #[cfg(target_os = "macos")]
                         if let Some(task) = &self.uninstall_task {
                             task.update(cx, |task, cx| task.set_theme(self.config.theme, cx));
                         }
@@ -1096,11 +1053,9 @@ impl Launcher {
             }
             ShellEvent::OpenReminders => {
                 self.show(window, cx);
-                #[cfg(target_os = "macos")]
                 self.open_reminders("", window, cx);
             }
             ShellEvent::OpenSystem => {
-                #[cfg(target_os = "macos")]
                 {
                     self.hide_software_panel();
                 }
@@ -1128,7 +1083,6 @@ impl Launcher {
             cx.notify();
             return;
         }
-        #[cfg(target_os = "macos")]
         if let Some(panel) = &self.software_panel {
             self.visible = true;
             self.activation_generation = self.activation_generation.wrapping_add(1);
@@ -1137,7 +1091,6 @@ impl Launcher {
             cx.notify();
             return;
         }
-        #[cfg(target_os = "macos")]
         if self.active_view == ActiveView::UninstallTask
             && let Some(task) = &self.uninstall_task
         {
@@ -1390,8 +1343,7 @@ impl Launcher {
 
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let modifiers = event.keystroke.modifiers;
-        if cfg!(target_os = "macos")
-            && event.keystroke.key == "q"
+        if event.keystroke.key == "q"
             && modifiers.platform
             && !modifiers.control
             && !modifiers.alt
@@ -1401,11 +1353,7 @@ impl Launcher {
             cx.quit();
             return;
         }
-        let close_modifier = if cfg!(target_os = "macos") {
-            modifiers.platform
-        } else {
-            modifiers.control
-        };
+        let close_modifier = modifiers.platform;
         // Window dismissal also works inside settings and during text composition.
         if event.keystroke.key == "w" && close_modifier && !modifiers.alt && !modifiers.shift {
             if self.shell.is_some() {
@@ -1416,7 +1364,6 @@ impl Launcher {
             cx.stop_propagation();
             return;
         }
-        #[cfg(target_os = "macos")]
         if self.active_view == ActiveView::SoftwareUpdates {
             if (modifiers.platform || modifiers.control) && event.keystroke.key == "," {
                 self.open_settings(window, cx);
@@ -1424,7 +1371,6 @@ impl Launcher {
             }
             return;
         }
-        #[cfg(target_os = "macos")]
         if self.active_view == ActiveView::UninstallTask
             && let Some(task) = &self.uninstall_task
         {
@@ -1549,7 +1495,6 @@ impl Launcher {
     }
 
     fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        #[cfg(target_os = "macos")]
         {
             self.hide_software_panel();
         }
@@ -1614,10 +1559,7 @@ impl Launcher {
     }
 
     fn open_monitor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        #[cfg(target_os = "macos")]
-        {
-            self.hide_software_panel();
-        }
+        self.hide_software_panel();
         self.visible = true;
         self.activation_generation = self.activation_generation.wrapping_add(1);
         platform::show(window, cx);
@@ -1629,68 +1571,59 @@ impl Launcher {
     }
 
     fn open_software_updates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        #[cfg(target_os = "macos")]
-        {
-            if self.has_uninstall_task() || self.uninstall_busy || self.power_busy {
-                return;
-            }
-            if let Some(panel) = &self.software_panel {
-                self.active_view = ActiveView::SoftwareUpdates;
-                self.visible = true;
-                self.activation_generation = self.activation_generation.wrapping_add(1);
-                platform::show(window, cx);
-                panel.update(cx, |panel, cx| panel.focus(window, cx));
-                cx.notify();
-                return;
-            }
-            self.set_monitor_sampling(false);
-            self.activation_generation = self.activation_generation.wrapping_add(1);
-            let panel = cx.new(|cx| {
-                software_panel::SoftwarePanel::new(
-                    self.config.theme,
-                    self.software_inventory.clone(),
-                    self.catalog.apps.clone(),
-                    self.icons.clone(),
-                    window,
-                    cx,
-                )
-            });
-            self.software_subscription =
-                Some(
-                    cx.subscribe_in(&panel, window, |this, _, event, window, cx| match event {
-                        software_panel::Event::Hide => {
-                            if this.active_view == ActiveView::SoftwareUpdates {
-                                this.return_to_launcher_view();
-                            }
-                            cx.notify();
-                        }
-                        software_panel::Event::Handoff => this.hide(window, cx),
-                        software_panel::Event::Close => {
-                            this.software_panel = None;
-                            if this.active_view == ActiveView::SoftwareUpdates {
-                                this.return_to_launcher_view();
-                            }
-                            this.software_subscription = None;
-                            this.refresh_apps();
-                            this.input.update(cx, |input, cx| input.focus(window, cx));
-                            cx.notify();
-                        }
-                    }),
-                );
-            self.software_panel = Some(panel);
+        if self.has_uninstall_task() || self.uninstall_busy || self.power_busy {
+            return;
+        }
+        if let Some(panel) = &self.software_panel {
             self.active_view = ActiveView::SoftwareUpdates;
+            self.visible = true;
+            self.activation_generation = self.activation_generation.wrapping_add(1);
+            platform::show(window, cx);
+            panel.update(cx, |panel, cx| panel.focus(window, cx));
+            cx.notify();
+            return;
         }
-        #[cfg(not(target_os = "macos"))]
-        {
-            let _ = window;
-            self.status = "本机软件更新目前支持 macOS".into();
-        }
+        self.set_monitor_sampling(false);
+        self.activation_generation = self.activation_generation.wrapping_add(1);
+        let panel = cx.new(|cx| {
+            software_panel::SoftwarePanel::new(
+                self.config.theme,
+                self.software_inventory.clone(),
+                self.catalog.apps.clone(),
+                self.icons.clone(),
+                window,
+                cx,
+            )
+        });
+        self.software_subscription =
+            Some(
+                cx.subscribe_in(&panel, window, |this, _, event, window, cx| match event {
+                    software_panel::Event::Hide => {
+                        if this.active_view == ActiveView::SoftwareUpdates {
+                            this.return_to_launcher_view();
+                        }
+                        cx.notify();
+                    }
+                    software_panel::Event::Handoff => this.hide(window, cx),
+                    software_panel::Event::Close => {
+                        this.software_panel = None;
+                        if this.active_view == ActiveView::SoftwareUpdates {
+                            this.return_to_launcher_view();
+                        }
+                        this.software_subscription = None;
+                        this.refresh_apps();
+                        this.input.update(cx, |input, cx| input.focus(window, cx));
+                        cx.notify();
+                    }
+                }),
+            );
+        self.software_panel = Some(panel);
+        self.active_view = ActiveView::SoftwareUpdates;
         cx.notify();
     }
 
     fn open_software_updates_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_software_updates(window, cx);
-        #[cfg(target_os = "macos")]
         if self.active_view == ActiveView::SoftwareUpdates
             && let Some(panel) = &self.software_panel
         {
@@ -2156,7 +2089,6 @@ impl Render for Launcher {
                         .into_any_element();
                 }
             }
-            #[cfg(target_os = "macos")]
             ActiveView::SoftwareUpdates => {
                 if let Some(panel) = &self.software_panel {
                     return div()
@@ -2166,7 +2098,6 @@ impl Render for Launcher {
                         .into_any_element();
                 }
             }
-            #[cfg(target_os = "macos")]
             ActiveView::UninstallTask => {
                 if let Some(task) = &self.uninstall_task {
                     return div()
@@ -2406,11 +2337,7 @@ impl Render for Launcher {
                                     .icon(IconName::Settings2)
                                     .ghost()
                                     .small()
-                                    .tooltip(if cfg!(target_os = "macos") {
-                                        "设置 ⌘,"
-                                    } else {
-                                        "设置 Ctrl+,"
-                                    })
+                                    .tooltip("设置 ⌘,")
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.open_settings(window, cx)
                                     })),
@@ -2567,10 +2494,8 @@ impl Render for Launcher {
                                 .is_some_and(|c| c.path.as_os_str().is_empty())
                             {
                                 "↑↓ 选择   ↵ 执行 / 查看   Esc 返回"
-                            } else if cfg!(target_os = "macos") {
-                                "↑↓ 选择   ↵ 打开   ⌘↵ 定位   ⇧↵ 复制"
                             } else {
-                                "↑↓ 选择   ↵ 打开   Ctrl+↵ 定位   ⇧↵ 复制"
+                                "↑↓ 选择   ↵ 打开   ⌘↵ 定位   ⇧↵ 复制"
                             }),
                     ),
             )

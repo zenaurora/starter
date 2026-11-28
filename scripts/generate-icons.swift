@@ -93,7 +93,6 @@ for size in [16, 32, 128, 256, 512] {
     try render(size: size * 2).write(to: iconset.appendingPathComponent("icon_\(size)x\(size)@2x.png"))
 }
 try render(size: 1024).write(to: output.appendingPathComponent("starter-1024.png"))
-try render(size: 64).write(to: output.appendingPathComponent("starter-64.png"))
 try render(size: 72, template: true).write(to: output.appendingPathComponent("tray-template.png"))
 
 let templateSVG = """

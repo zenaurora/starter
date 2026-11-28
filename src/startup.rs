@@ -27,7 +27,6 @@ fn apply_with(
     Ok(())
 }
 
-#[cfg(target_os = "macos")]
 fn set_enabled(enabled: bool) -> Result<()> {
     let path = dirs::home_dir()
         .context("无法定位用户目录")?
@@ -44,7 +43,6 @@ fn set_enabled(enabled: bool) -> Result<()> {
     write_launch_agent(&path, &executable, enabled)
 }
 
-#[cfg(target_os = "macos")]
 fn write_launch_agent(
     path: &std::path::Path,
     executable: &std::path::Path,
@@ -73,30 +71,6 @@ fn write_launch_agent(
     let mut bytes = Vec::new();
     plist::Value::Dictionary(agent).to_writer_xml(&mut bytes)?;
     crate::config::atomic_write(path, &bytes)
-}
-
-#[cfg(target_os = "windows")]
-fn set_enabled(enabled: bool) -> Result<()> {
-    use winreg::{RegKey, enums::HKEY_CURRENT_USER};
-    let user = RegKey::predef(HKEY_CURRENT_USER);
-    let (run, _) = user.create_subkey(r"Software\Microsoft\Windows\CurrentVersion\Run")?;
-    if enabled {
-        let executable = std::env::current_exe()?;
-        let command = format!("\"{}\" {BACKGROUND_ARG}", executable.display());
-        run.set_value("Starter", &command)?;
-    } else {
-        match run.delete_value("Starter") {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error.into()),
-        }
-    }
-    Ok(())
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
-fn set_enabled(_: bool) -> Result<()> {
-    anyhow::bail!("当前系统暂不支持开机自启动")
 }
 
 #[cfg(test)]
@@ -179,7 +153,6 @@ mod tests {
         .unwrap();
     }
 
-    #[cfg(target_os = "macos")]
     #[test]
     fn launch_agent_roundtrips_paths_and_removes_only_its_own_registration() {
         let dir = tempfile::tempdir().unwrap();

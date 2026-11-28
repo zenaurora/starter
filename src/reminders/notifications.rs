@@ -1,7 +1,6 @@
 use super::Entry;
 use anyhow::Result;
 
-#[cfg(target_os = "macos")]
 fn center() -> Result<objc2::rc::Retained<objc2_user_notifications::UNUserNotificationCenter>> {
     use anyhow::ensure;
     use objc2_foundation::NSBundle;
@@ -14,7 +13,6 @@ fn center() -> Result<objc2::rc::Retained<objc2_user_notifications::UNUserNotifi
     Ok(objc2_user_notifications::UNUserNotificationCenter::currentNotificationCenter())
 }
 
-#[cfg(target_os = "macos")]
 pub fn authorize() -> Result<()> {
     use anyhow::{Context, ensure};
     use block2::RcBlock;
@@ -48,7 +46,6 @@ pub fn authorize() -> Result<()> {
     })
 }
 
-#[cfg(target_os = "macos")]
 pub fn deliver(entry: &Entry) -> Result<()> {
     use anyhow::{Context, ensure};
     use block2::RcBlock;
@@ -101,44 +98,4 @@ pub fn deliver(entry: &Entry) -> Result<()> {
         }
         Ok(())
     })
-}
-
-#[cfg(target_os = "windows")]
-const APP_ID: &str = "dev.starter.launcher";
-#[cfg(target_os = "windows")]
-pub fn authorize() -> Result<()> {
-    use winreg::{RegKey, enums::HKEY_CURRENT_USER};
-    // Register our own identity (also set on the MSI shortcut), so notifications
-    // appear as Starter rather than borrowing PowerShell's identity.
-    let (key, _) = RegKey::predef(HKEY_CURRENT_USER)
-        .create_subkey(format!("Software\\Classes\\AppUserModelId\\{APP_ID}"))?;
-    key.set_value("DisplayName", &"Starter")?;
-    key.set_value(
-        "IconUri",
-        &std::env::current_exe()?.to_string_lossy().as_ref(),
-    )?;
-    Ok(())
-}
-#[cfg(target_os = "windows")]
-pub fn deliver(entry: &Entry) -> Result<()> {
-    authorize()?;
-    winrt_notification::Toast::new(APP_ID)
-        .title(&entry.title)
-        .text1(&format!(
-            "Starter 提醒 · {}",
-            super::time::display(entry.due_at)
-        ))
-        .sound(Some(winrt_notification::Sound::Default))
-        .show()
-        .map_err(|error| anyhow::anyhow!("系统通知发送失败：{error}"))?;
-    Ok(())
-}
-
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
-pub fn authorize() -> Result<()> {
-    anyhow::bail!("当前平台暂不支持系统通知")
-}
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
-pub fn deliver(_: &Entry) -> Result<()> {
-    authorize()
 }

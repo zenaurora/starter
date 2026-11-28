@@ -68,21 +68,9 @@ pub fn scan(cancelled: &AtomicBool) -> Result<Vec<Socket>> {
         true,
         ProcessRefreshKind::nothing().with_exe(UpdateKind::Always),
     );
-    #[cfg(target_os = "macos")]
-    let mut rows = {
-        let mut command = Command::new("/usr/sbin/lsof");
-        command.args(["-nP", "-iTCP", "-sTCP:LISTEN", "-iUDP", "-FpcfPnt"]);
-        parse_lsof(&run(command, cancelled, true)?)?
-    };
-    #[cfg(target_os = "windows")]
-    let mut rows = {
-        let root = std::env::var_os("SystemRoot").context("SystemRoot 未设置")?;
-        let mut command = Command::new(std::path::PathBuf::from(root).join("System32/netstat.exe"));
-        command.args(["-ano"]);
-        parse_netstat(&run(command, cancelled, false)?)?
-    };
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    let mut rows: Vec<Socket> = { bail!("当前系统暂不支持端口扫描") };
+    let mut command = Command::new("/usr/sbin/lsof");
+    command.args(["-nP", "-iTCP", "-sTCP:LISTEN", "-iUDP", "-FpcfPnt"]);
+    let mut rows = parse_lsof(&run(command, cancelled)?)?;
     if cancelled.load(Ordering::Relaxed) {
         bail!("扫描已取消");
     }
@@ -136,7 +124,7 @@ pub fn scan(cancelled: &AtomicBool) -> Result<Vec<Socket>> {
 
 // Spooling into private temporary files avoids pipe deadlocks and unbounded
 // output allocations. Every timeout/cancellation path reaps the child.
-fn run(mut command: Command, cancelled: &AtomicBool, empty_status_one: bool) -> Result<String> {
+fn run(mut command: Command, cancelled: &AtomicBool) -> Result<String> {
     const LIMIT: u64 = 4 * 1024 * 1024;
     let output = tempfile::tempfile()?;
     let error = tempfile::tempfile()?;
@@ -144,11 +132,6 @@ fn run(mut command: Command, cancelled: &AtomicBool, empty_status_one: bool) -> 
         .stdin(Stdio::null())
         .stdout(output.try_clone()?)
         .stderr(error.try_clone()?);
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::process::CommandExt;
-        command.creation_flags(0x08000000);
-    }
     struct ChildGuard(std::process::Child);
     impl Drop for ChildGuard {
         fn drop(&mut self) {
@@ -187,10 +170,7 @@ fn run(mut command: Command, cancelled: &AtomicBool, empty_status_one: bool) -> 
         bail!("端口扫描结果过大");
     }
     if !status.success()
-        && !(empty_status_one
-            && status.code() == Some(1)
-            && stderr.trim().is_empty()
-            && stdout.is_empty())
+        && !(status.code() == Some(1) && stderr.trim().is_empty() && stdout.is_empty())
     {
         bail!(
             "端口扫描失败：{}",
@@ -218,7 +198,6 @@ fn endpoint(value: &str) -> Option<(String, u16)> {
     Some((local.into(), port.parse().ok()?))
 }
 
-#[cfg(any(target_os = "macos", test))]
 fn parse_lsof(value: &str) -> Result<Vec<Socket>> {
     let mut rows = Vec::new();
     let mut pid = None;
@@ -267,35 +246,6 @@ fn parse_lsof(value: &str) -> Result<Vec<Socket>> {
     Ok(rows)
 }
 
-#[cfg(any(target_os = "windows", test))]
-fn parse_netstat(value: &str) -> Result<Vec<Socket>> {
-    let mut rows = Vec::new();
-    for line in value.lines() {
-        let fields: Vec<_> = line.split_whitespace().collect();
-        let (protocol, pid) = match fields.as_slice() {
-            ["TCP", _, remote, state, pid]
-                if *state == "LISTENING" || endpoint(remote).is_some_and(|(_, p)| p == 0) =>
-            {
-                (Protocol::Tcp, *pid)
-            }
-            ["UDP", _, _, pid] => (Protocol::Udp, *pid),
-            _ => continue,
-        };
-        let pid = pid.parse::<u32>().context("系统返回了无效的进程 ID")?;
-        if let Some((address, port)) = endpoint(fields[1]) {
-            rows.push(Socket {
-                protocol,
-                address,
-                port,
-                pid,
-                name: format!("进程 {pid}"),
-                process: None,
-            });
-        }
-    }
-    Ok(rows)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -312,14 +262,6 @@ mod tests {
         assert!(!rows[0].can_terminate());
     }
     #[test]
-    fn windows_ignores_outgoing_tcp_connections() {
-        let rows = parse_netstat("TCP 0.0.0.0:80 0.0.0.0:0 LISTENING 123\nTCP [::]:3000 [::]:0 LISTENING 456\nTCP 127.0.0.1:9000 127.0.0.1:9001 ESTABLISHED 789\nUDP [::]:5353 *:* 789").unwrap();
-        assert_eq!(rows.len(), 3);
-        assert_eq!(rows[1].port, 3000);
-        assert_eq!(rows[2].protocol, Protocol::Udp);
-    }
-    #[test]
-    #[cfg(target_os = "macos")]
     fn discovers_an_owned_listener_and_protects_starter() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();

@@ -1,4 +1,5 @@
-#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+#[cfg(not(target_os = "macos"))]
+compile_error!("Starter is available for macOS only.");
 
 mod appearance;
 mod icons;
@@ -66,8 +67,8 @@ fn main() {
                 window_bounds: Some(WindowBounds::centered(size(px(720.), px(560.)), cx)),
                 // 不使用系统标题栏（采用自定义标题栏）
                 titlebar: None,
-                // Create a nonactivating NSPanel on macOS. The platform layer
-                // lowers its level so it does not cover IME candidate windows.
+                // Create a nonactivating NSPanel; the platform layer lowers its
+                // level so it does not cover IME candidate windows.
                 kind: WindowKind::PopUp,
                 // 禁止用户调整窗口大小
                 is_resizable: false,
