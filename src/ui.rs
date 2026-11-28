@@ -53,17 +53,35 @@ use std::{
 // timer 的等待会让出执行权，不会阻塞 UI 线程；实际复核时间还取决于调度。
 const ACTIVATION_LOSS_GRACE: Duration = Duration::from_millis(150);
 
+// Owns screen selection; panel entities and operation payloads remain cached separately.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum ActiveView {
+    #[default]
+    Launcher,
+    Settings,
+    Workbench,
+    #[cfg(target_os = "macos")]
+    SoftwareUpdates,
+    #[cfg(target_os = "macos")]
+    UninstallTask,
+    PowerConfirmation,
+    Reminder,
+    UninstallConfirmation,
+    ErrorDialog,
+    ClipboardPreview,
+}
+
 pub struct Launcher {
     input: Entity<InputState>,
     settings: Option<Entity<Settings>>,
     settings_subscription: Option<Subscription>,
+    // Preserve a cached main view while Settings is open (the workbench can stay mounted).
+    settings_return_view: Option<ActiveView>,
     workbench: Option<Entity<workbench::Workbench>>,
-    workbench_open: bool,
+    active_view: ActiveView,
     workbench_subscription: Option<Subscription>,
     #[cfg(target_os = "macos")]
     software_panel: Option<Entity<software_panel::SoftwarePanel>>,
-    #[cfg(target_os = "macos")]
-    software_panel_visible: bool,
     #[cfg(target_os = "macos")]
     software_inventory: std::sync::Arc<starter::software_updates::Inventory>,
     #[cfg(target_os = "macos")]
@@ -349,6 +367,7 @@ impl Launcher {
                         error_dialog::Event::Close => {
                             this.error_dialog = None;
                             this.error_dialog_subscription = None;
+                            this.active_view = ActiveView::Launcher;
                             cx.notify();
                         }
                     }),
@@ -356,17 +375,21 @@ impl Launcher {
             error_dialog = Some(dialog);
         }
 
+        let active_view = if error_dialog.is_some() {
+            ActiveView::ErrorDialog
+        } else {
+            ActiveView::Launcher
+        };
         let mut this = Self {
             input,
             settings: None,
             settings_subscription: None,
+            settings_return_view: None,
             workbench: None,
-            workbench_open: false,
+            active_view,
             workbench_subscription: None,
             #[cfg(target_os = "macos")]
             software_panel: None,
-            #[cfg(target_os = "macos")]
-            software_panel_visible: false,
             #[cfg(target_os = "macos")]
             software_inventory: Default::default(),
             #[cfg(target_os = "macos")]
@@ -457,6 +480,23 @@ impl Launcher {
         this
     }
 
+    #[cfg(target_os = "macos")]
+    pub(super) fn hide_software_panel(&mut self) {
+        if self.active_view == ActiveView::SoftwareUpdates {
+            self.return_to_launcher_view();
+        }
+    }
+
+    pub(super) fn return_to_launcher_view(&mut self) {
+        self.active_view = if self.error_dialog.is_some() {
+            ActiveView::ErrorDialog
+        } else if self.clipboard_preview.is_some() {
+            ActiveView::ClipboardPreview
+        } else {
+            ActiveView::Launcher
+        };
+    }
+
     fn observe_activation(window: &mut Window, cx: &mut Context<Self>) -> Subscription {
         cx.observe_window_activation(window, |this, window, cx| {
             // active 是本次通知到来时读取的窗口激活状态快照，不是 Launcher 字段。
@@ -485,7 +525,7 @@ impl Launcher {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.workbench_open {
+        if self.active_view == ActiveView::Workbench {
             if active
                 && self.visible
                 && let Some(panel) = &self.workbench
@@ -495,7 +535,7 @@ impl Launcher {
             return;
         }
         #[cfg(target_os = "macos")]
-        if self.software_panel_visible
+        if self.active_view == ActiveView::SoftwareUpdates
             && let Some(panel) = &self.software_panel
         {
             if active && self.visible {
@@ -504,7 +544,9 @@ impl Launcher {
             return;
         }
         #[cfg(target_os = "macos")]
-        if let Some(task) = &self.uninstall_task {
+        if self.active_view == ActiveView::UninstallTask
+            && let Some(task) = &self.uninstall_task
+        {
             // 内嵌卸载任务面板单独管理焦点，不走下面普通搜索界面的失活隐藏流程。
             if active && self.visible {
                 task.update(cx, |task, cx| task.focus(window, cx));
@@ -516,13 +558,9 @@ impl Launcher {
         // 才把键盘焦点交回搜索框，避免抢走设置页、确认框或提醒面板的输入。
         if active
             && self.visible
-            && self.settings.is_none()
-            && self.error_dialog.is_none()
-            && self.uninstall_confirmation.is_none()
-            && self.power_confirmation.is_none()
+            && self.active_view == ActiveView::Launcher
             && self.monitor_actions.is_none()
             && !self.power_busy
-            && self.reminder_panel.is_none()
         {
             // 进入这个分支说明普通搜索界面重新激活，使之前安排的隐藏请求过期。
             self.activation_generation = self.activation_generation.wrapping_add(1);
@@ -559,16 +597,11 @@ impl Launcher {
         // 设置页、错误框、卸载确认、电源确认/操作、提醒面板等需要保留的交互。
         // 内嵌卸载任务面板已在 handle_activation_change() 开头单独处理。
         !active
-            && !self.workbench_open
+            && self.active_view == ActiveView::Launcher
             && self.visible
             && shell_ready
-            && self.settings.is_none()
-            && self.error_dialog.is_none()
-            && self.uninstall_confirmation.is_none()
-            && self.power_confirmation.is_none()
             && self.monitor_actions.is_none()
             && !self.power_busy
-            && self.reminder_panel.is_none()
     }
 
     fn check_updates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -849,6 +882,7 @@ impl Launcher {
     fn close_uninstall_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.uninstall_task = None;
         self.uninstall_task_subscription = None;
+        self.return_to_launcher_view();
         self.input.update(cx, |input, cx| input.focus(window, cx));
         cx.notify();
     }
@@ -877,11 +911,13 @@ impl Launcher {
                 uninstall_task::Event::Trash => {
                     this.close_uninstall_task(window, cx);
                     this.uninstall_confirmation = Some(native_target.clone());
+                    this.active_view = ActiveView::UninstallConfirmation;
                     this.confirm_uninstall(window, cx);
                 }
             },
         ));
         self.uninstall_task = Some(panel);
+        self.active_view = ActiveView::UninstallTask;
         cx.notify();
     }
 
@@ -903,6 +939,7 @@ impl Launcher {
             let _ = this.update_in(cx, |this, window, cx| {
                 this.uninstall_busy = false;
                 this.uninstall_confirmation = None;
+                this.return_to_launcher_view();
                 this.input.update(cx, |input, cx| input.focus(window, cx));
                 match result {
                     Ok(message) => {
@@ -968,6 +1005,7 @@ impl Launcher {
                                         .label("取消 · Esc")
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.uninstall_confirmation = None;
+                                            this.return_to_launcher_view();
                                             this.input
                                                 .update(cx, |input, cx| input.focus(window, cx));
                                             cx.notify();
@@ -1064,7 +1102,7 @@ impl Launcher {
             ShellEvent::OpenSystem => {
                 #[cfg(target_os = "macos")]
                 {
-                    self.software_panel_visible = false;
+                    self.hide_software_panel();
                 }
                 self.show(window, cx);
                 if !self.has_uninstall_task() {
@@ -1080,7 +1118,7 @@ impl Launcher {
     }
 
     fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.workbench_open {
+        if self.active_view == ActiveView::Workbench {
             self.visible = true;
             self.activation_generation = self.activation_generation.wrapping_add(1);
             platform::show(window, cx);
@@ -1100,7 +1138,9 @@ impl Launcher {
             return;
         }
         #[cfg(target_os = "macos")]
-        if let Some(task) = &self.uninstall_task {
+        if self.active_view == ActiveView::UninstallTask
+            && let Some(task) = &self.uninstall_task
+        {
             self.visible = true;
             self.activation_generation = self.activation_generation.wrapping_add(1);
             platform::show(window, cx);
@@ -1129,6 +1169,13 @@ impl Launcher {
         self.power_confirmation = None;
         self.reminder_panel = None;
         self.reminder_subscription = None;
+        self.active_view = if self.error_dialog.is_some() {
+            ActiveView::ErrorDialog
+        } else if self.clipboard_preview.is_some() {
+            ActiveView::ClipboardPreview
+        } else {
+            ActiveView::Launcher
+        };
         if self.settings.is_some() {
             self.close_settings(window, cx);
         }
@@ -1145,12 +1192,8 @@ impl Launcher {
         // focus once the current UI update and layout have settled.
         cx.defer_in(window, |this, window, cx| {
             if this.visible
-                && this.settings.is_none()
-                && this.error_dialog.is_none()
-                && this.uninstall_confirmation.is_none()
-                && this.power_confirmation.is_none()
+                && this.active_view == ActiveView::Launcher
                 && !this.power_busy
-                && this.reminder_panel.is_none()
                 && this.monitor_actions.is_none()
                 && !this.has_uninstall_task()
             {
@@ -1177,11 +1220,11 @@ impl Launcher {
 
     fn open_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.has_uninstall_task()
-            || self.uninstall_confirmation.is_some()
+            || self.active_view == ActiveView::UninstallConfirmation
             || self.uninstall_busy
-            || self.power_confirmation.is_some()
+            || self.active_view == ActiveView::PowerConfirmation
             || self.power_busy
-            || self.reminder_panel.is_some()
+            || self.active_view == ActiveView::Reminder
         {
             return;
         }
@@ -1200,6 +1243,9 @@ impl Launcher {
                     .iter()
                     .find(|t| t.id == candidate.id)
                     .cloned();
+                if self.uninstall_confirmation.is_some() {
+                    self.active_view = ActiveView::UninstallConfirmation;
+                }
                 window.focus(&self.dialog_focus, cx);
                 cx.notify();
             }
@@ -1227,6 +1273,7 @@ impl Launcher {
             match action {
                 BuiltinAction::Power(power) if power.requires_confirmation() => {
                     self.power_confirmation = Some(power);
+                    self.active_view = ActiveView::PowerConfirmation;
                     window.focus(&self.dialog_focus, cx);
                     cx.notify();
                 }
@@ -1283,10 +1330,10 @@ impl Launcher {
             return;
         }
         if self.has_uninstall_task()
-            || self.uninstall_confirmation.is_some()
-            || self.power_confirmation.is_some()
+            || self.active_view == ActiveView::UninstallConfirmation
+            || self.active_view == ActiveView::PowerConfirmation
             || self.power_busy
-            || self.reminder_panel.is_some()
+            || self.active_view == ActiveView::Reminder
         {
             return;
         }
@@ -1316,10 +1363,10 @@ impl Launcher {
             return;
         }
         if self.has_uninstall_task()
-            || self.uninstall_confirmation.is_some()
-            || self.power_confirmation.is_some()
+            || self.active_view == ActiveView::UninstallConfirmation
+            || self.active_view == ActiveView::PowerConfirmation
             || self.power_busy
-            || self.reminder_panel.is_some()
+            || self.active_view == ActiveView::Reminder
         {
             return;
         }
@@ -1370,7 +1417,7 @@ impl Launcher {
             return;
         }
         #[cfg(target_os = "macos")]
-        if self.software_panel_visible {
+        if self.active_view == ActiveView::SoftwareUpdates {
             if (modifiers.platform || modifiers.control) && event.keystroke.key == "," {
                 self.open_settings(window, cx);
                 cx.stop_propagation();
@@ -1378,19 +1425,28 @@ impl Launcher {
             return;
         }
         #[cfg(target_os = "macos")]
-        if let Some(task) = &self.uninstall_task {
+        if self.active_view == ActiveView::UninstallTask
+            && let Some(task) = &self.uninstall_task
+        {
             if event.keystroke.key == "escape" && task.read(cx).can_close() {
                 self.close_uninstall_task(window, cx);
                 cx.stop_propagation();
             }
             return;
         }
-        if self.settings.is_some() || self.reminder_panel.is_some() || self.workbench_open {
+        if matches!(
+            self.active_view,
+            ActiveView::Settings
+                | ActiveView::Reminder
+                | ActiveView::Workbench
+                | ActiveView::ErrorDialog
+        ) {
             return;
         }
-        if self.clipboard_preview.is_some() {
+        if self.active_view == ActiveView::ClipboardPreview {
             if event.keystroke.key == "escape" {
                 self.clipboard_preview = None;
+                self.return_to_launcher_view();
                 self.input.update(cx, |input, cx| input.focus(window, cx));
                 cx.notify();
             }
@@ -1401,9 +1457,12 @@ impl Launcher {
             self.monitor_action_key_down(event, window, cx);
             return;
         }
-        if let Some(power) = self.power_confirmation {
+        if self.active_view == ActiveView::PowerConfirmation
+            && let Some(power) = self.power_confirmation
+        {
             if event.keystroke.key == "escape" && !self.power_busy {
                 self.power_confirmation = None;
+                self.return_to_launcher_view();
                 self.input.update(cx, |input, cx| input.focus(window, cx));
                 cx.notify();
             } else if event.keystroke.key == "enter"
@@ -1422,9 +1481,12 @@ impl Launcher {
             cx.stop_propagation();
             return;
         }
-        if self.uninstall_confirmation.is_some() {
+        if self.active_view == ActiveView::UninstallConfirmation
+            && self.uninstall_confirmation.is_some()
+        {
             if event.keystroke.key == "escape" && !self.uninstall_busy {
                 self.uninstall_confirmation = None;
+                self.return_to_launcher_view();
                 self.input.update(cx, |input, cx| input.focus(window, cx));
                 cx.notify();
             }
@@ -1489,7 +1551,7 @@ impl Launcher {
     fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         #[cfg(target_os = "macos")]
         {
-            self.software_panel_visible = false;
+            self.hide_software_panel();
         }
         if self.has_uninstall_task() {
             self.show(window, cx);
@@ -1500,8 +1562,11 @@ impl Launcher {
         self.activation_generation = self.activation_generation.wrapping_add(1);
         platform::show(window, cx);
         if self.settings.is_some() {
+            self.active_view = ActiveView::Settings;
             return;
         }
+        self.settings_return_view = Some(self.active_view);
+        self.active_view = ActiveView::Settings;
         let settings =
             cx.new(|cx| Settings::new(&self.config, self.catalog.apps.clone(), window, cx));
         settings.update(cx, |settings, _| {
@@ -1551,7 +1616,7 @@ impl Launcher {
     fn open_monitor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         #[cfg(target_os = "macos")]
         {
-            self.software_panel_visible = false;
+            self.hide_software_panel();
         }
         self.visible = true;
         self.activation_generation = self.activation_generation.wrapping_add(1);
@@ -1570,7 +1635,7 @@ impl Launcher {
                 return;
             }
             if let Some(panel) = &self.software_panel {
-                self.software_panel_visible = true;
+                self.active_view = ActiveView::SoftwareUpdates;
                 self.visible = true;
                 self.activation_generation = self.activation_generation.wrapping_add(1);
                 platform::show(window, cx);
@@ -1594,13 +1659,17 @@ impl Launcher {
                 Some(
                     cx.subscribe_in(&panel, window, |this, _, event, window, cx| match event {
                         software_panel::Event::Hide => {
-                            this.software_panel_visible = false;
+                            if this.active_view == ActiveView::SoftwareUpdates {
+                                this.return_to_launcher_view();
+                            }
                             cx.notify();
                         }
                         software_panel::Event::Handoff => this.hide(window, cx),
                         software_panel::Event::Close => {
                             this.software_panel = None;
-                            this.software_panel_visible = false;
+                            if this.active_view == ActiveView::SoftwareUpdates {
+                                this.return_to_launcher_view();
+                            }
                             this.software_subscription = None;
                             this.refresh_apps();
                             this.input.update(cx, |input, cx| input.focus(window, cx));
@@ -1609,7 +1678,7 @@ impl Launcher {
                     }),
                 );
             self.software_panel = Some(panel);
-            self.software_panel_visible = true;
+            self.active_view = ActiveView::SoftwareUpdates;
         }
         #[cfg(not(target_os = "macos"))]
         {
@@ -1622,7 +1691,7 @@ impl Launcher {
     fn open_software_updates_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_software_updates(window, cx);
         #[cfg(target_os = "macos")]
-        if self.software_panel_visible
+        if self.active_view == ActiveView::SoftwareUpdates
             && let Some(panel) = &self.software_panel
         {
             panel.update(cx, |panel, cx| panel.request_all(window, cx));
@@ -1632,6 +1701,13 @@ impl Launcher {
     fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.settings = None;
         self.settings_subscription = None;
+        self.active_view = self.settings_return_view.take().unwrap_or_else(|| {
+            if self.error_dialog.is_some() {
+                ActiveView::ErrorDialog
+            } else {
+                ActiveView::Launcher
+            }
+        });
         self.set_monitor_sampling(self.visible && self.query.mode == Mode::Monitor);
         appearance::apply(self.config.theme, &self.config, window, cx);
         if self.monitor_actions.is_some() {
@@ -1694,7 +1770,7 @@ impl Launcher {
     }
 
     pub fn start_background(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.error_dialog.is_none() {
+        if self.active_view != ActiveView::ErrorDialog {
             self.hide(window, cx);
         } else {
             platform::show(window, cx);
@@ -1998,6 +2074,7 @@ impl Launcher {
                                     .small()
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         this.clipboard_preview = Some(path.clone());
+                                        this.active_view = ActiveView::ClipboardPreview;
                                         window.focus(&this.dialog_focus, cx);
                                         cx.notify();
                                     })),
@@ -2059,120 +2136,141 @@ impl Drop for Launcher {
 
 impl Render for Launcher {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.workbench_open
-            && let Some(panel) = &self.workbench
-        {
-            return div()
-                .size_full()
-                .capture_key_down(cx.listener(Self::key_down))
-                .child(panel.clone())
-                .into_any_element();
-        }
-        #[cfg(target_os = "macos")]
-        if self.software_panel_visible
-            && let Some(panel) = &self.software_panel
-        {
-            return div()
-                .size_full()
-                .capture_key_down(cx.listener(Self::key_down))
-                .child(panel.clone())
-                .into_any_element();
-        }
-        #[cfg(target_os = "macos")]
-        if let Some(task) = &self.uninstall_task {
-            return div()
-                .size_full()
-                .capture_key_down(cx.listener(Self::key_down))
-                .child(task.clone())
-                .into_any_element();
-        }
-        if self.power_confirmation.is_some() {
-            return self.power_dialog(cx);
-        }
-        if let Some(panel) = &self.reminder_panel {
-            return div()
-                .size_full()
-                .capture_key_down(cx.listener(Self::key_down))
-                .child(panel.clone())
-                .into_any_element();
-        }
-        if self.uninstall_confirmation.is_some() {
-            return self.uninstall_dialog(cx);
-        }
-        if let Some(dialog) = &self.error_dialog {
-            return div()
-                .size_full()
-                .capture_key_down(cx.listener(Self::key_down))
-                .child(dialog.clone())
-                .into_any_element();
-        }
-        if let Some(settings) = &self.settings {
-            return div()
-                .size_full()
-                .capture_key_down(cx.listener(Self::key_down))
-                .child(settings.clone())
-                .into_any_element();
-        }
-        if let Some(path) = self.clipboard_preview.clone() {
-            let theme = cx.theme();
-            return div()
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(rgba(0x000000d9))
-                .capture_key_down(cx.listener(Self::key_down))
-                .child(
-                    div()
-                        .w(px(900.))
-                        .h(px(640.))
-                        .max_w_full()
-                        .max_h_full()
-                        .p_3()
+        match self.active_view {
+            ActiveView::Launcher => {}
+            ActiveView::Settings => {
+                if let Some(settings) = &self.settings {
+                    return div()
+                        .size_full()
+                        .capture_key_down(cx.listener(Self::key_down))
+                        .child(settings.clone())
+                        .into_any_element();
+                }
+            }
+            ActiveView::Workbench => {
+                if let Some(panel) = &self.workbench {
+                    return div()
+                        .size_full()
+                        .capture_key_down(cx.listener(Self::key_down))
+                        .child(panel.clone())
+                        .into_any_element();
+                }
+            }
+            #[cfg(target_os = "macos")]
+            ActiveView::SoftwareUpdates => {
+                if let Some(panel) = &self.software_panel {
+                    return div()
+                        .size_full()
+                        .capture_key_down(cx.listener(Self::key_down))
+                        .child(panel.clone())
+                        .into_any_element();
+                }
+            }
+            #[cfg(target_os = "macos")]
+            ActiveView::UninstallTask => {
+                if let Some(task) = &self.uninstall_task {
+                    return div()
+                        .size_full()
+                        .capture_key_down(cx.listener(Self::key_down))
+                        .child(task.clone())
+                        .into_any_element();
+                }
+            }
+            ActiveView::PowerConfirmation => {
+                if self.power_confirmation.is_some() {
+                    return self.power_dialog(cx);
+                }
+            }
+            ActiveView::Reminder => {
+                if let Some(panel) = &self.reminder_panel {
+                    return div()
+                        .size_full()
+                        .capture_key_down(cx.listener(Self::key_down))
+                        .child(panel.clone())
+                        .into_any_element();
+                }
+            }
+            ActiveView::UninstallConfirmation => {
+                if self.uninstall_confirmation.is_some() {
+                    return self.uninstall_dialog(cx);
+                }
+            }
+            ActiveView::ErrorDialog => {
+                if let Some(dialog) = &self.error_dialog {
+                    return div()
+                        .size_full()
+                        .capture_key_down(cx.listener(Self::key_down))
+                        .child(dialog.clone())
+                        .into_any_element();
+                }
+            }
+            ActiveView::ClipboardPreview => {
+                if let Some(path) = self.clipboard_preview.clone() {
+                    let theme = cx.theme();
+                    return div()
+                        .size_full()
                         .flex()
-                        .flex_col()
-                        .gap_2()
-                        .bg(theme.background)
-                        .border_1()
-                        .border_color(theme.border)
+                        .items_center()
+                        .justify_center()
+                        .bg(rgba(0x000000d9))
+                        .capture_key_down(cx.listener(Self::key_down))
                         .child(
                             div()
-                                .w_full()
-                                .flex_shrink_0()
+                                .w(px(900.))
+                                .h(px(640.))
+                                .max_w_full()
+                                .max_h_full()
+                                .p_3()
                                 .flex()
-                                .items_center()
-                                .justify_between()
+                                .flex_col()
+                                .gap_2()
+                                .bg(theme.background)
+                                .border_1()
+                                .border_color(theme.border)
                                 .child(
                                     div()
-                                        .text_size(px(13.))
-                                        .text_color(theme.foreground)
-                                        .child("图片预览"),
+                                        .w_full()
+                                        .flex_shrink_0()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .child(
+                                            div()
+                                                .text_size(px(13.))
+                                                .text_color(theme.foreground)
+                                                .child("图片预览"),
+                                        )
+                                        .child(
+                                            Button::new("close-clipboard-preview")
+                                                .label("关闭")
+                                                .ghost()
+                                                .small()
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.clipboard_preview = None;
+                                                    this.return_to_launcher_view();
+                                                    this.input.update(cx, |input, cx| {
+                                                        input.focus(window, cx)
+                                                    });
+                                                    cx.notify();
+                                                })),
+                                        ),
                                 )
                                 .child(
-                                    Button::new("close-clipboard-preview")
-                                        .label("关闭")
-                                        .ghost()
-                                        .small()
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.clipboard_preview = None;
-                                            this.input
-                                                .update(cx, |input, cx| input.focus(window, cx));
-                                            cx.notify();
-                                        })),
+                                    div()
+                                        .flex_1()
+                                        .min_h_0()
+                                        .w_full()
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(
+                                            img(path).size_full().object_fit(ObjectFit::Contain),
+                                        ),
                                 ),
                         )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_h_0()
-                                .w_full()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .child(img(path).size_full().object_fit(ObjectFit::Contain)),
-                        ),
-                )
-                .into_any_element();
+                        .into_any_element();
+                }
+            }
         }
         if self.query.mode == Mode::Monitor {
             return self.monitor_screen(cx);

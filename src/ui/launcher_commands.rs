@@ -12,7 +12,7 @@ impl Launcher {
         }
         self.set_monitor_sampling(
             self.visible
-                && !self.workbench_open
+                && self.active_view != ActiveView::Workbench
                 && self.settings.is_none()
                 && self.query.mode == Mode::Monitor,
         );
@@ -182,10 +182,10 @@ impl Launcher {
     ) {
         #[cfg(target_os = "macos")]
         {
-            self.software_panel_visible = false;
+            self.hide_software_panel();
         }
         if self.has_uninstall_task()
-            || self.reminder_panel.is_some()
+            || self.active_view == ActiveView::Reminder
             || self.power_busy
             || self.uninstall_busy
         {
@@ -207,6 +207,7 @@ impl Launcher {
                 reminder_panel::Event::Close => {
                     this.reminder_panel = None;
                     this.reminder_subscription = None;
+                    this.return_to_launcher_view();
                     this.input.update(cx, |input, cx| input.focus(window, cx));
                     cx.notify();
                 }
@@ -217,6 +218,7 @@ impl Launcher {
             panel.update(cx, |panel, cx| panel.failed(feedback, cx));
         }
         self.reminder_panel = Some(panel);
+        self.active_view = ActiveView::Reminder;
         cx.notify();
     }
     pub(super) fn send_reminder(&mut self, command: reminders::Command, cx: &mut Context<Self>) {
@@ -314,6 +316,7 @@ impl Launcher {
             let _ = this.update_in(cx, |this, window, cx| {
                 this.power_busy = false;
                 this.power_confirmation = None;
+                this.return_to_launcher_view();
                 match result {
                     Ok(()) => this.hide(window, cx),
                     Err(error) => {
@@ -384,6 +387,7 @@ impl Launcher {
                                     .disabled(self.power_busy)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.power_confirmation = None;
+                                        this.return_to_launcher_view();
                                         this.input.update(cx, |input, cx| input.focus(window, cx));
                                         cx.notify();
                                     })),

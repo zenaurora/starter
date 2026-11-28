@@ -1831,17 +1831,28 @@ mod ui {
     // timer 的等待会让出执行权，不会阻塞 UI 线程；实际复核时间还取决于调度。
     const ACTIVATION_LOSS_GRACE: Duration = Duration::from_millis(150);
 
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+    enum ActiveView {
+        #[default]
+        Launcher,
+        Workbench,
+        #[cfg(target_os = "macos")]
+        SoftwareUpdates,
+        #[cfg(target_os = "macos")]
+        UninstallTask,
+        Reminder,
+    }
+
     pub struct Launcher {
         input: Entity<InputState>,
         settings: Option<Entity<Settings>>,
         settings_subscription: Option<Subscription>,
+        settings_return_view: Option<ActiveView>,
         workbench: Option<Entity<workbench::Workbench>>,
-        workbench_open: bool,
+        active_view: ActiveView,
         workbench_subscription: Option<Subscription>,
         #[cfg(target_os = "macos")]
         software_panel: Option<Entity<software_panel::SoftwarePanel>>,
-        #[cfg(target_os = "macos")]
-        software_panel_visible: bool,
         #[cfg(target_os = "macos")]
         software_inventory: std::sync::Arc<starter::software_updates::Inventory>,
         #[cfg(target_os = "macos")]
@@ -2132,13 +2143,12 @@ mod ui {
                 input,
                 settings: None,
                 settings_subscription: None,
+                settings_return_view: None,
                 workbench: None,
-                workbench_open: false,
+                active_view: ActiveView::Launcher,
                 workbench_subscription: None,
                 #[cfg(target_os = "macos")]
                 software_panel: None,
-                #[cfg(target_os = "macos")]
-                software_panel_visible: false,
                 #[cfg(target_os = "macos")]
                 software_inventory: Default::default(),
                 #[cfg(target_os = "macos")]
@@ -2231,6 +2241,17 @@ mod ui {
             this
         }
 
+        #[cfg(target_os = "macos")]
+        pub(super) fn hide_software_panel(&mut self) {
+            if self.active_view == ActiveView::SoftwareUpdates {
+                self.return_to_launcher_view();
+            }
+        }
+
+        pub(super) fn return_to_launcher_view(&mut self) {
+            self.active_view = ActiveView::Launcher;
+        }
+
         fn observe_activation(window: &mut Window, cx: &mut Context<Self>) -> Subscription {
             cx.observe_window_activation(window, |this, window, cx| {
                 // active 是本次通知到来时读取的窗口激活状态快照，不是 Launcher 字段。
@@ -2259,7 +2280,7 @@ mod ui {
             window: &mut Window,
             cx: &mut Context<Self>,
         ) {
-            if self.workbench_open {
+            if self.active_view == ActiveView::Workbench {
                 if active
                     && self.visible
                     && let Some(panel) = &self.workbench
@@ -2326,7 +2347,7 @@ mod ui {
             // 设置页、错误框、卸载确认、电源确认/操作、提醒面板等需要保留的交互。
             // 内嵌卸载任务面板已在 handle_activation_change() 开头单独处理。
             !active
-                && !self.workbench_open
+                && self.active_view != ActiveView::Workbench
                 && self.visible
                 && shell_ready
                 && self.settings.is_none()
@@ -2803,7 +2824,7 @@ mod ui {
         }
 
         fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-            if self.workbench_open {
+            if self.active_view == ActiveView::Workbench {
                 self.visible = true;
                 self.activation_generation = self.activation_generation.wrapping_add(1);
                 platform::show(window, cx);
@@ -3105,7 +3126,10 @@ mod ui {
                 }
                 return;
             }
-            if self.settings.is_some() || self.reminder_panel.is_some() || self.workbench_open {
+            if self.settings.is_some()
+                || self.reminder_panel.is_some()
+                || self.active_view == ActiveView::Workbench
+            {
                 return;
             }
             if self.monitor_actions.is_some() {
@@ -3690,7 +3714,7 @@ mod ui {
 
     impl Render for Launcher {
         fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            if self.workbench_open
+            if self.active_view == ActiveView::Workbench
                 && let Some(panel) = &self.workbench
             {
                 return div()
@@ -4048,13 +4072,12 @@ mod ui {
                 input,
                 settings: None,
                 settings_subscription: None,
+                settings_return_view: None,
                 workbench: None,
-                workbench_open: false,
+                active_view: ActiveView::Launcher,
                 workbench_subscription: None,
                 #[cfg(target_os = "macos")]
                 software_panel: None,
-                #[cfg(target_os = "macos")]
-                software_panel_visible: false,
                 #[cfg(target_os = "macos")]
                 software_inventory: Default::default(),
                 #[cfg(target_os = "macos")]

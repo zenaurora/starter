@@ -1,3 +1,4 @@
+use super::ActiveView;
 use gpui_kit::{
     assets::IconName,
     base::Disableable,
@@ -1782,7 +1783,7 @@ impl super::Launcher {
     ) {
         #[cfg(target_os = "macos")]
         {
-            self.software_panel_visible = false;
+            self.hide_software_panel();
         }
         let initial = shortcut(&self.query.text)
             .filter(|(s, _)| *s == section)
@@ -1799,7 +1800,7 @@ impl super::Launcher {
             self.workbench_subscription =
                 Some(
                     cx.subscribe_in(&panel, window, |this, _, _: &Close, window, cx| {
-                        this.workbench_open = false;
+                        this.return_to_launcher_view();
                         this.input.update(cx, |s, cx| s.focus(window, cx));
                         this.search(cx);
                         cx.notify();
@@ -1812,7 +1813,7 @@ impl super::Launcher {
         if let Some(panel) = &self.workbench {
             panel.update(cx, |panel, cx| panel.seed(&initial, window, cx));
         }
-        self.workbench_open = true;
+        self.active_view = ActiveView::Workbench;
         self.visible = true;
         self.activation_generation = self.activation_generation.wrapping_add(1);
         cx.notify();

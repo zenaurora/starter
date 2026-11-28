@@ -40,13 +40,12 @@ fn fixture(cx: &mut TestAppContext) -> (WindowHandle<Root>, Entity<Launcher>) {
                         input,
                         settings: None,
                         settings_subscription: None,
+                        settings_return_view: None,
                         workbench: None,
-                        workbench_open: false,
+                        active_view: ActiveView::Launcher,
                         workbench_subscription: None,
                         #[cfg(target_os = "macos")]
                         software_panel: None,
-                        #[cfg(target_os = "macos")]
-                        software_panel_visible: false,
                         #[cfg(target_os = "macos")]
                         software_inventory: Default::default(),
                         #[cfg(target_os = "macos")]
@@ -288,7 +287,7 @@ fn workbench_search_opens_with_seed_and_escape_returns_to_launcher(cx: &mut Test
                 );
                 if expected != BuiltinAction::Ports {
                     this.open_selected(window, cx);
-                    assert!(this.workbench_open);
+                    assert_eq!(this.active_view, ActiveView::Workbench);
                     assert!(!this.monitor_sampling);
                     assert!(!this.input.focus_handle(cx).is_focused(window));
                 }
@@ -307,7 +306,7 @@ fn workbench_search_opens_with_seed_and_escape_returns_to_launcher(cx: &mut Test
         .unwrap();
         cx.run_until_parked();
         cx.update_window(handle.into(), |_, window, cx| {
-            assert!(!launcher.read(cx).workbench_open);
+            assert_eq!(launcher.read(cx).active_view, ActiveView::Launcher);
             assert!(launcher.read(cx).input.focus_handle(cx).is_focused(window));
         })
         .unwrap();
@@ -332,6 +331,7 @@ fn uninstall_task_preserves_focus_keys_output_and_reopen_state(cx: &mut TestAppC
                     input.set_value("/uninstall Fixture", window, cx)
                 });
                 this.uninstall_task = Some(panel.clone());
+                this.active_view = ActiveView::UninstallTask;
                 cx.notify();
             });
             (panel, events.unwrap())
