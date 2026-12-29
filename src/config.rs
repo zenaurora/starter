@@ -15,6 +15,7 @@ pub struct Config {
     pub launch_at_login: bool,
     pub auto_check_updates: bool,
     pub clipboard_history: bool,
+    pub wallpaper: WallpaperConfig,
     pub shortcuts: Vec<AppShortcut>,
     /// Starter-only file associations: extensions without '.', '*' or 'folder'.
     pub open_with: BTreeMap<String, String>,
@@ -32,11 +33,35 @@ impl Default for Config {
             launch_at_login: false,
             auto_check_updates: true,
             clipboard_history: true,
+            wallpaper: WallpaperConfig::default(),
             shortcuts: Vec::new(),
             open_with: BTreeMap::new(),
             search_roots: Vec::new(),
             aliases: BTreeMap::new(),
             favorites: BTreeSet::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct WallpaperConfig {
+    /// A collection name from the local library. An empty name includes all collections.
+    pub collection: String,
+    pub rotate: bool,
+    pub interval_minutes: std::num::NonZeroU16,
+    pub shuffle: bool,
+    pub next_hotkey: String,
+}
+
+impl Default for WallpaperConfig {
+    fn default() -> Self {
+        Self {
+            collection: String::new(),
+            rotate: false,
+            interval_minutes: std::num::NonZeroU16::new(30).unwrap(),
+            shuffle: false,
+            next_hotkey: String::new(),
         }
     }
 }
@@ -78,10 +103,14 @@ pub enum ThemeName {
     Everforest,
     Gruvbox,
     CatppuccinLatte,
+    Graphite,
+    Porcelain,
 }
 
 impl ThemeName {
-    pub const ALL: [Self; 4] = [
+    pub const ALL: [Self; 6] = [
+        Self::Porcelain,
+        Self::Graphite,
         Self::Catppuccin,
         Self::Everforest,
         Self::Gruvbox,
@@ -90,6 +119,8 @@ impl ThemeName {
 
     pub fn label(self) -> &'static str {
         match self {
+            Self::Graphite => "石墨深色",
+            Self::Porcelain => "瓷白浅色",
             Self::Catppuccin => "Catppuccin Mocha",
             Self::Everforest => "Everforest",
             Self::Gruvbox => "Gruvbox",
@@ -111,7 +142,10 @@ pub fn config_path() -> Result<PathBuf> {
 pub fn load_or_create() -> Result<(Config, PathBuf)> {
     let path = config_path()?;
     if !path.exists() {
-        let config = Config::default();
+        let config = Config {
+            theme: ThemeName::Graphite,
+            ..Config::default()
+        };
         let header = "# Starter configuration. Save, then choose Reload configuration in the tray.\n\
             # search_roots = [\"~/Documents\", \"~/code\"]\n\
             # [aliases]\n\

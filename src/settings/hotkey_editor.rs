@@ -1,11 +1,8 @@
-use gpui_kit::{
-    component::{
-        ActiveTheme, Disableable, Sizable,
-        button::{Button, ButtonVariants},
-        select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState},
-    },
-    prelude::FluentBuilder,
-    *,
+use gpui::{prelude::FluentBuilder, *};
+use gpui_kit::component::{
+    ActiveTheme, Disableable, Sizable,
+    button::{Button, ButtonVariants},
+    select::{SearchableVec, Select, SelectEvent, SelectItem, SelectState},
 };
 use starter::hotkeys;
 
@@ -325,28 +322,16 @@ fn choices() -> Vec<KeyChoice> {
 mod tests {
     use super::*;
     use core::prelude::v1::test;
-    use gpui_kit::{base::Root, test::TestWindowExt};
+    use gpui_kit::base::Root;
+    use gpui_kit::test::TestWindowExt;
 
     fn fixture(cx: &mut TestAppContext) -> (WindowHandle<Root>, Entity<HotkeyEditor>) {
-        cx.update(gpui_kit::init);
-        let (window, editor) = cx.update(|cx| {
-            gpui_kit::open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(Bounds {
-                        origin: Point::default(),
-                        size: size(px(600.), px(400.)),
-                    })),
-                    ..Default::default()
-                },
-                cx,
-                |window, cx| cx.new(|cx| HotkeyEditor::new("测试快捷键", "", window, cx)),
-            )
-            .unwrap()
-        });
-        (window.downcast().unwrap(), editor)
+        crate::ui_test::window(cx, size(px(600.), px(400.)), |window, cx| {
+            cx.new(|cx| HotkeyEditor::new("测试快捷键", "", window, cx))
+        })
     }
 
-    #[gpui_kit::test]
+    #[gpui::test]
     fn dropdown_selection_builds_combo_without_capturing_keyboard(cx: &mut TestAppContext) {
         let (handle, editor) = fixture(cx);
         cx.run_until_parked();
@@ -378,7 +363,7 @@ mod tests {
         .unwrap();
     }
 
-    #[gpui_kit::test]
+    #[gpui::test]
     fn adding_and_removing_boxes_preserves_combo_and_clear_resets(cx: &mut TestAppContext) {
         let (handle, editor) = fixture(cx);
         cx.update_window(handle.into(), |_, window, cx| {

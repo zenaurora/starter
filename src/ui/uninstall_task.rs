@@ -1,10 +1,10 @@
 use super::task_terminal::TerminalView;
+use gpui::prelude::FluentBuilder;
+use gpui::*;
 use gpui_kit::component::{
     ActiveTheme, Sizable,
     button::{Button, ButtonVariants},
 };
-use gpui_kit::prelude::FluentBuilder;
-use gpui_kit::*;
 use starter::{
     config::ThemeName,
     task_terminal::{self, Session, Size},

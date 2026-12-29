@@ -1,17 +1,16 @@
 mod hotkey_editor;
+mod wallpapers;
 use hotkey_editor::{HotkeyEditor, key_label};
 
 use crate::appearance;
+use gpui::{prelude::FluentBuilder, *};
+use gpui_kit::TestSupportExt;
 use gpui_kit::assets::IconName;
-use gpui_kit::{
-    component::{
-        ActiveTheme, Disableable, Sizable,
-        button::{Button, ButtonVariants},
-        input::{Input, InputEvent, InputState, Textarea, TextareaState},
-        switch::Switch,
-    },
-    prelude::FluentBuilder,
-    *,
+use gpui_kit::component::{
+    ActiveTheme, Disableable, Sizable,
+    button::{Button, ButtonVariants},
+    input::{Input, InputEvent, InputState, Textarea, TextareaState},
+    switch::Switch,
 };
 use starter::updates::{self, Status as UpdateStatus};
 use starter::{
@@ -30,6 +29,7 @@ pub enum Event {
     InstallUpdate,
     CancelUpdate,
     ClearClipboard,
+    SetWallpaper(PathBuf),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -38,6 +38,7 @@ enum Tab {
     Startup,
     Opening,
     Appearance,
+    Wallpapers,
     Search,
     Aliases,
     Updates,
@@ -46,6 +47,8 @@ enum Tab {
 
 pub struct Settings {
     draft: Config,
+    wallpaper_root: PathBuf,
+    gallery: Option<wallpapers::Gallery>,
     tab: Tab,
     focus: FocusHandle,
     content_scroll: ScrollHandle,
@@ -81,6 +84,12 @@ impl Settings {
         cx.notify();
     }
 
+    pub fn show_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.tab = Tab::Search;
+        self.roots.update(cx, |input, cx| input.focus(window, cx));
+        cx.notify();
+    }
+
     pub fn show_updates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.tab = Tab::Updates;
         window.focus(&self.focus, cx);
@@ -90,6 +99,7 @@ impl Settings {
     pub fn new(
         config: &Config,
         apps: Vec<Application>,
+        wallpaper_root: PathBuf,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -128,6 +138,8 @@ impl Settings {
         window.focus(&focus, cx);
         Self {
             draft: config.clone(),
+            wallpaper_root,
+            gallery: None,
             tab: Tab::General,
             focus,
             content_scroll: ScrollHandle::new(),
@@ -169,6 +181,9 @@ impl Settings {
 
     fn values(&self, cx: &App) -> anyhow::Result<Config> {
         let mut config = self.draft.clone();
+        if let Some(gallery) = &self.gallery {
+            gallery.values(&mut config.wallpaper, cx)?;
+        }
         config.launcher_hotkey = self.launcher.read(cx).value(cx)?;
         if let Some(shortcut) = self.pending_shortcut(cx)? {
             if let Some(i) = self.editing_shortcut {
@@ -265,6 +280,10 @@ impl Settings {
     }
 
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tab == Tab::Wallpapers && self.wallpaper_key(event, window, cx) {
+            cx.stop_propagation();
+            return;
+        }
         let composing = [
             &self.font,
             &self.alias_app,
@@ -1064,6 +1083,7 @@ impl Settings {
         let theme = cx.theme();
         let body = div().w_full().flex().flex_col().gap_5();
         match self.tab {
+            Tab::Wallpapers => self.wallpaper_content(cx),
             Tab::Startup => body
                 .child(div().flex().items_center().justify_between()
                     .child("开机自启动")
@@ -1168,11 +1188,10 @@ impl Settings {
                     .child(self.picker_content(cx)).into_any_element()
             }
             Tab::Search => body.gap_3()
-                .child(div().text_size(px(13.)).font_weight(FontWeight::MEDIUM).child("搜索目录"))
-                .child(div().text_size(px(12.)).text_color(theme.muted_foreground).child("只搜索这里列出的目录。每行一个路径，支持 ~。"))
+                .child(div().text_size(px(12.)).text_color(theme.muted_foreground).child("默认搜索范围，每行一个路径，支持 ~。临时目录不会写入这里。"))
                 .child(Textarea::new(&self.roots).h(px(140.)).aria_label("搜索目录"))
                 .child(Button::new("add-roots").icon(IconName::FolderPlus).label("添加目录").on_click(cx.listener(|this, _, window, cx| this.add_roots(window, cx))))
-                .child(div().text_size(px(11.)).text_color(theme.muted_foreground).line_height(relative(1.6)).child("/f 匹配文件与文件夹名称，支持模糊和错字。\n/c 查找文本内容，按字面匹配；跳过二进制及大于 2 MiB 的文件。\n遵循 .gitignore / .ignore，跳过隐藏文件和构建缓存。"))
+                .child(div().text_size(px(11.)).text_color(theme.muted_foreground).line_height(relative(1.6)).child("/f 和 /c 都支持 /path，例如 /f /path ~/Documents 合同。带空格的路径请加引号。\n/c 查找文本内容，按字面匹配；跳过二进制及大于 2 MiB 的文件。\n遵循 .gitignore / .ignore，跳过隐藏文件和构建缓存。"))
                 .into_any_element(),
             Tab::Aliases => {
                 let mut aliases = div().w_full().flex().flex_col().gap_2();
@@ -1224,12 +1243,17 @@ impl Render for Settings {
             (Tab::General, IconName::Keyboard, "快捷键"),
             (Tab::Opening, IconName::AppWindow, "打开方式"),
             (Tab::Appearance, IconName::Palette, "外观"),
+            (Tab::Wallpapers, IconName::Wallpaper, "壁纸"),
             (Tab::Search, IconName::FolderSearch, "搜索目录"),
             (Tab::Aliases, IconName::Tag, "应用别名"),
             (Tab::Updates, IconName::RefreshCw, "更新"),
             (Tab::Clipboard, IconName::FileText, "剪贴板"),
         ];
         let titles = match self.tab {
+            Tab::Wallpapers => (
+                "壁纸",
+                "点击图片或按 ← → 立即更换所有屏幕的壁纸。主题、轮换和快捷键保存后生效。",
+            ),
             Tab::Startup => ("启动", "设置 Starter 在登录系统时的行为。"),
             Tab::Opening => ("打开方式", "为文件和文件夹指定常用应用。"),
             Tab::General if self.shortcut_editor_open => (
@@ -1241,8 +1265,8 @@ impl Render for Settings {
                 "一次按键，打开一个或多个应用。",
             ),
             Tab::General => ("快捷键", "管理 Starter 的入口和应用启动组合。"),
-            Tab::Appearance => ("外观", "熟悉的编辑器配色，安静的桌面入口。"),
-            Tab::Search => ("搜索目录", "限定搜索范围，保持轻量。"),
+            Tab::Appearance => ("外观", "选择界面配色和等宽字体。"),
+            Tab::Search => ("搜索目录", "设置文件与内容搜索的默认范围。"),
             Tab::Aliases => ("应用别名", "用你习惯的名字打开应用。"),
             Tab::Updates => ("更新", "检查 Starter 的新版本。"),
             Tab::Clipboard => ("剪贴板", "找回复制过的内容。"),
@@ -1257,7 +1281,7 @@ impl Render for Settings {
             .on_key_down(cx.listener(Self::key_down))
             .child(
                 div()
-                    .h(px(64.))
+                    .h(px(52.))
                     .flex_shrink_0()
                     .px_5()
                     .flex()
@@ -1292,7 +1316,8 @@ impl Render for Settings {
                     .flex()
                     .child(
                         div()
-                            .w(px(154.))
+                            .w(px(158.))
+                            .bg(theme.muted)
                             .flex_shrink_0()
                             .p_3()
                             .flex()
@@ -1307,8 +1332,16 @@ impl Render for Settings {
                                     .ghost()
                                     .small()
                                     .w_full()
-                                    .when(self.tab == tab, |b| b.bg(theme.accent))
+                                    .justify_start()
+                                    .h(px(32.))
+                                    .when(self.tab == tab, |b| {
+                                        b.bg(theme.background).text_color(theme.primary)
+                                    })
                                     .on_click(cx.listener(move |this, _, window, cx| {
+                                        if tab == Tab::Wallpapers {
+                                            this.show_wallpapers(window, cx);
+                                            return;
+                                        }
                                         this.picker = None;
                                         this.tab = tab;
                                         this.content_scroll.set_offset(Point::default());
@@ -1423,25 +1456,20 @@ mod tests {
     use gpui_kit::test::TestWindowExt;
 
     fn fixture(cx: &mut TestAppContext) -> (WindowHandle<Root>, Entity<Settings>) {
-        cx.update(gpui_kit::init);
-        let (handle, settings) = cx.update(|cx| {
-            gpui_kit::open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(Bounds {
-                        origin: Point::default(),
-                        size: size(px(720.), px(560.)),
-                    })),
-                    ..Default::default()
-                },
-                cx,
-                |window, cx| cx.new(|cx| Settings::new(&Config::default(), Vec::new(), window, cx)),
-            )
-            .unwrap()
-        });
-        (handle.downcast().unwrap(), settings)
+        crate::ui_test::window(cx, size(px(720.), px(560.)), |window, cx| {
+            cx.new(|cx| {
+                Settings::new(
+                    &Config::default(),
+                    Vec::new(),
+                    std::env::temp_dir().join("starter-test-wallpapers"),
+                    window,
+                    cx,
+                )
+            })
+        })
     }
 
-    #[gpui_kit::test]
+    #[gpui::test]
     fn login_toggle_is_a_draft_and_cancel_does_not_save(cx: &mut TestAppContext) {
         let (handle, settings) = fixture(cx);
         let saved = std::rc::Rc::new(std::cell::Cell::new(false));
@@ -1477,7 +1505,7 @@ mod tests {
         assert!(saved.get());
     }
 
-    #[gpui_kit::test]
+    #[gpui::test]
     fn overview_opens_only_the_requested_editor_and_cancel_discards_pending_targets(
         cx: &mut TestAppContext,
     ) {
@@ -1514,7 +1542,7 @@ mod tests {
         .unwrap();
     }
 
-    #[gpui_kit::test]
+    #[gpui::test]
     fn adding_a_group_returns_to_overview_and_escape_cancels_later_edits(cx: &mut TestAppContext) {
         let (handle, settings) = fixture(cx);
         cx.run_until_parked();
@@ -1556,7 +1584,7 @@ mod tests {
         .unwrap();
     }
 
-    #[gpui_kit::test]
+    #[gpui::test]
     fn clearing_clipboard_requires_confirmation_and_can_be_cancelled(cx: &mut TestAppContext) {
         use std::{cell::Cell, rc::Rc};
         let (handle, settings) = fixture(cx);
@@ -1597,7 +1625,7 @@ mod tests {
         assert_eq!(count.get(), 1);
     }
 
-    #[gpui_kit::test]
+    #[gpui::test]
     fn save_includes_pending_rule_and_shortcut_without_duplicating_added_rows(
         cx: &mut TestAppContext,
     ) {
@@ -1641,7 +1669,7 @@ mod tests {
         .unwrap();
     }
 
-    #[gpui_kit::test]
+    #[gpui::test]
     fn editing_a_disabled_shortcut_preserves_its_disabled_state(cx: &mut TestAppContext) {
         let (handle, settings) = fixture(cx);
         cx.update_window(handle.into(), |_, window, cx| {
@@ -1671,7 +1699,7 @@ mod tests {
         .unwrap();
     }
 
-    #[gpui_kit::test]
+    #[gpui::test]
     fn adding_and_removing_targets_keeps_other_inputs_and_picker_independent(
         cx: &mut TestAppContext,
     ) {

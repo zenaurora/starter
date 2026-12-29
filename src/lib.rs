@@ -19,3 +19,4 @@ pub mod task_terminal;
 pub mod uninstall;
 pub mod updates;
 pub mod version;
+pub mod wallpaper;

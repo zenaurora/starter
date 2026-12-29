@@ -1,15 +1,16 @@
 [package]
 name = "starter"
-version = "0.10.0"
+version = "0.11.0"
 edition = "2024"
 description = "A keyboard-first desktop launcher for macOS"
 license = "MIT"
-rust-version = "1.98"
+rust-version = "1.100"
 
 [dependencies]
 anyhow = "1"
 async-channel = "2"
 dirs = "7"
+fastrand = "2"
 file_icon_provider = "1.0.2"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tiff", "bmp", "gif", "webp", "pnm"] }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
@@ -17,7 +18,11 @@ regex = "1"
 global-hotkey = "0.9"
 grep-regex = "0.1"
 grep-searcher = "0.1"
-gpui-kit = "0.9.0"
+# Zed publishes the framework and its platform backend as a matched pair.
+gpui = "=0.3.0"
+gpui_platform = { version = "=0.3.0", default-features = false, features = ["font-kit", "runtime_shaders"] }
+# Kit supplies widgets and icons on the same official GPUI runtime.
+gpui-kit = "1.2.0"
 ignore = "0.4"
 nucleo-matcher = "0.3"
 open = "5"
@@ -32,15 +37,20 @@ ureq = "3"
 sha2 = "0.11"
 hex = "0.4"
 tempfile = "3"
-sysinfo = { version = "0.40.1", default-features = false, features = ["system", "disk"] }
+sysinfo = { version = "0.40.1", default-features = false, features = ["system", "disk", "network"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"
+mach2 = "0.6"
 plist = "1"
 roxmltree = "0.21"
 version-compare = "0.2"
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSData", "NSDictionary", "NSString", "NSPropertyList", "NSError", "NSArray", "NSURL", "NSFileManager", "NSAppleEventDescriptor", "NSDate", "NSBundle", "objc2-core-services"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSScreen", "NSWorkspace"] }
+objc2-image-io = { version = "0.3", default-features = false, features = ["std", "CGImageSource", "CGImageDestination", "objc2-core-graphics"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFDictionary", "CFNumber", "CFString"] }
+objc2-io-kit = { version = "0.3", default-features = false, features = ["std", "libc"] }
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSData", "NSDictionary", "NSString", "NSPropertyList", "NSError", "NSArray", "NSURL", "NSFileManager", "NSProcessInfo", "NSAppleEventDescriptor", "NSDate", "NSBundle", "objc2-core-services"] }
 objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "block2", "UNUserNotificationCenter", "UNNotificationContent", "UNNotificationRequest", "UNNotificationSound", "UNNotificationTrigger", "UNNotificationSettings"] }
 block2 = "0.6"
 portable-pty = "0.9"
@@ -53,4 +63,5 @@ codegen-units = 1
 strip = "debuginfo"
 
 [dev-dependencies]
-gpui-kit = { version = "0.9.0", features = ["test-support"] }
+gpui-kit = { version = "1.2.0", features = ["test-support"] }
+proptest = "1.12"

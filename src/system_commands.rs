@@ -76,6 +76,8 @@ pub enum Action {
     Ports,
     Search(Mode),
     Preferences,
+    Wallpapers,
+    ChangeWallpaper(crate::wallpaper::Step),
 }
 
 struct Command {
@@ -157,7 +159,7 @@ const COMMANDS: &[Command] = &[
         id: "clipboard",
         shortcut: "/clip",
         title: "剪贴板历史",
-        detail: "搜索和复制之前复制过的文本、图片、链接与文件",
+        detail: "搜索、预览和复制文本、图片、链接与文件",
         aliases: &["/clipboard", "clipboard", "剪贴板", "复制历史"],
         action: Action::Search(Mode::Clipboard),
     },
@@ -165,7 +167,7 @@ const COMMANDS: &[Command] = &[
         id: "files",
         shortcut: "/f",
         title: "文件搜索",
-        detail: "按名称查找已配置目录中的文件和文件夹",
+        detail: "按名称搜索文件和文件夹，支持 /path 临时目录",
         aliases: &["files", "file", "文件", "文件夹"],
         action: Action::Search(Mode::Files),
     },
@@ -173,7 +175,7 @@ const COMMANDS: &[Command] = &[
         id: "content",
         shortcut: "/c",
         title: "文件内容搜索",
-        detail: "在已配置目录中查找文件内的文本",
+        detail: "搜索文件内的文本，支持 /path 临时目录",
         aliases: &["content", "文本内容", "全文搜索"],
         action: Action::Search(Mode::Content),
     },
@@ -205,16 +207,44 @@ const COMMANDS: &[Command] = &[
         id: "monitor",
         shortcut: "/monitor",
         title: "系统监控",
-        detail: "查看 CPU、内存、磁盘和应用资源占用",
+        detail: "查看 CPU、GPU、内存、磁盘、网络和电源",
         aliases: &[
             "monitor",
             "activity monitor",
+            "GPU",
+            "CPU",
+            "内存",
+            "网速",
             "system monitor",
             "监控",
             "资源",
             "活动监视器",
         ],
         action: Action::Monitor,
+    },
+    Command {
+        id: "wallpapers",
+        shortcut: "/wallpaper",
+        title: "壁纸设置",
+        detail: "浏览 Omarchy 壁纸，设置自动轮换和切换快捷键",
+        aliases: &["/wp", "壁纸", "桌面背景", "omarchy", "wallpapers", "轮换"],
+        action: Action::Wallpapers,
+    },
+    Command {
+        id: "wallpaper-next",
+        shortcut: "/next",
+        title: "下一张壁纸",
+        detail: "立即切换到所选主题的下一张桌面壁纸",
+        aliases: &["换壁纸", "下一张", "wallpaper next", "next wallpaper"],
+        action: Action::ChangeWallpaper(crate::wallpaper::Step::Next),
+    },
+    Command {
+        id: "wallpaper-previous",
+        shortcut: "/prev",
+        title: "上一张壁纸",
+        detail: "立即切换到所选主题的上一张桌面壁纸",
+        aliases: &["上一张", "wallpaper prev", "previous wallpaper"],
+        action: Action::ChangeWallpaper(crate::wallpaper::Step::Previous),
     },
     Command {
         id: "preferences",
@@ -362,7 +392,9 @@ pub fn candidates() -> &'static [Candidate] {
                     aliases,
                     path: PathBuf::new(),
                     kind: match command.action {
-                        Action::Settings(_) | Action::Preferences => Kind::SystemSetting,
+                        Action::Settings(_) | Action::Preferences | Action::Wallpapers => {
+                            Kind::SystemSetting
+                        }
                         Action::Reminders => Kind::ReminderDraft,
                         Action::Monitor => Kind::Monitor,
                         Action::Search(Mode::Files) => Kind::Folder,
@@ -371,6 +403,7 @@ pub fn candidates() -> &'static [Candidate] {
                         Action::Search(Mode::Uninstall) => Kind::Uninstall,
                         Action::Search(_) => Kind::SystemCommand,
                         Action::Power(_)
+                        | Action::ChangeWallpaper(_)
                         | Action::SoftwareUpdates
                         | Action::SoftwareUpdatesAll
                         | Action::Saved
@@ -461,6 +494,17 @@ mod tests {
         }
         for (query, action) in [
             ("/mon", Action::Monitor),
+            ("/wallpaper", Action::Wallpapers),
+            ("/wp", Action::Wallpapers),
+            ("/壁纸", Action::Wallpapers),
+            (
+                "/next",
+                Action::ChangeWallpaper(crate::wallpaper::Step::Next),
+            ),
+            (
+                "/prev",
+                Action::ChangeWallpaper(crate::wallpaper::Step::Previous),
+            ),
             ("/待办", Action::Todos),
             ("/cli", Action::Search(Mode::Clipboard)),
             ("/发票", Action::Saved),

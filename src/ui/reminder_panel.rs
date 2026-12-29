@@ -1,4 +1,6 @@
 use chrono::Local;
+use gpui::prelude::FluentBuilder;
+use gpui::*;
 use gpui_kit::assets::IconName;
 use gpui_kit::base::Disableable;
 use gpui_kit::component::{
@@ -6,8 +8,6 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants},
     input::{Input, InputEvent, InputState},
 };
-use gpui_kit::prelude::FluentBuilder;
-use gpui_kit::*;
 use starter::reminders::{self, Command, Draft, Entry, State};
 
 pub enum Event {

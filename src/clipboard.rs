@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
-    io::{Cursor, Write},
+    io::{BufReader, BufWriter, Cursor, Write},
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -46,7 +46,21 @@ pub struct Entry {
     thumbnail: Option<String>,
 }
 
+pub enum Preview<'a> {
+    Text(&'a str),
+    Files(&'a [PathBuf]),
+    Image,
+}
+
 impl Entry {
+    pub fn preview(&self) -> Preview<'_> {
+        match &self.payload {
+            Payload::Text(text) => Preview::Text(text),
+            Payload::Files(files) => Preview::Files(files),
+            Payload::Image { .. } => Preview::Image,
+        }
+    }
+
     fn kind(&self) -> Kind {
         match &self.payload {
             Payload::Text(text) if is_link(text) => Kind::ClipboardLink,
@@ -90,9 +104,36 @@ impl Entry {
         }
     }
 
+    /// Only the currently selected original is decoded, off the UI thread.
+    pub fn preview_image(&self, root: &Path) -> Result<image::RgbaImage> {
+        let Payload::Image { mime, file } = &self.payload else {
+            anyhow::bail!("此记录没有图像");
+        };
+        let format = image::ImageFormat::from_mime_type(mime).context("不支持的图片格式")?;
+        let file = fs::File::open(root.join(file)).context("找不到图片原件")?;
+        ensure!(file.metadata()?.len() <= MAX_ITEM_BYTES as u64, "图片过大");
+        let image = decode_image(BufReader::new(file), format)?;
+        // Grayscale and RGB originals can fit the decoder budget but exceed
+        // 64 MiB when expanded to RGBA. Limit the preview, keep the original.
+        let preview = if u64::from(image.width()) * u64::from(image.height()) > 16 * 1024 * 1024 {
+            image.thumbnail(4096, 4096)
+        } else {
+            image
+        };
+        Ok(preview.into_rgba8())
+    }
+
     fn index(&mut self) {
         let text = match &self.payload {
-            Payload::Text(text) => text.to_lowercase(),
+            Payload::Text(text) => {
+                let lower = text.to_lowercase();
+                self.search_index = if lower == **text {
+                    Arc::clone(text)
+                } else {
+                    Arc::new(lower)
+                };
+                return;
+            }
             Payload::Files(paths) => paths
                 .iter()
                 .map(|p| p.display().to_string())
@@ -103,6 +144,19 @@ impl Entry {
         };
         self.search_index = Arc::new(text);
     }
+}
+
+fn decode_image(
+    reader: impl std::io::BufRead + std::io::Seek,
+    format: image::ImageFormat,
+) -> Result<image::DynamicImage> {
+    let mut reader = image::ImageReader::with_format(reader, format);
+    let mut limits = image::Limits::default();
+    limits.max_alloc = Some(64 * 1024 * 1024);
+    limits.max_image_width = Some(16384);
+    limits.max_image_height = Some(16384);
+    reader.limits(limits);
+    reader.decode().context("图片读取失败")
 }
 
 pub fn search(entries: &[Entry], query: &str) -> Vec<Candidate> {
@@ -134,8 +188,12 @@ pub fn search(entries: &[Entry], query: &str) -> Vec<Candidate> {
 
 fn is_link(text: &str) -> bool {
     let text = text.trim();
-    let lower = text.to_ascii_lowercase();
-    (lower.starts_with("https://") || lower.starts_with("http://"))
+    (text
+        .get(..8)
+        .is_some_and(|s| s.eq_ignore_ascii_case("https://"))
+        || text
+            .get(..7)
+            .is_some_and(|s| s.eq_ignore_ascii_case("http://")))
         && !text.chars().any(char::is_whitespace)
 }
 
@@ -164,7 +222,8 @@ impl Store {
                 fs::metadata(&manifest)?.len() <= MAX_BYTES + 1024 * 1024,
                 "剪贴板索引过大"
             );
-            let mut entries: Vec<Entry> = serde_json::from_slice(&fs::read(&manifest)?)?;
+            let mut entries: Vec<Entry> =
+                serde_json::from_reader(BufReader::new(fs::File::open(&manifest)?))?;
             // Reject traversal in on-disk asset names before loading or deleting.
             ensure!(
                 entries.iter().all(|e| valid_id(&e.id)
@@ -190,10 +249,14 @@ impl Store {
     }
 
     fn save(&self) -> Result<()> {
-        private_write(
-            &self.root.join("history.json"),
-            &serde_json::to_vec(&self.entries)?,
-        )
+        // Stream to the private temporary file. A new copy should not
+        // require allocating the entire (up to 100 MiB) manifest again.
+        private_write_with(&self.root.join("history.json"), |file| {
+            let mut writer = BufWriter::new(file);
+            serde_json::to_writer(&mut writer, &self.entries)?;
+            writer.flush()?;
+            Ok(())
+        })
     }
 
     fn prune(&mut self, time: u64) {
@@ -261,13 +324,21 @@ impl Store {
         } else {
             let (title, payload, thumbnail) = match raw {
                 Raw::Text(text) => {
-                    let title: String = text
-                        .split_whitespace()
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                        .chars()
-                        .take(160)
-                        .collect();
+                    let mut title = String::new();
+                    let mut remaining = 160;
+                    for word in text.split_whitespace() {
+                        if remaining == 0 {
+                            break;
+                        }
+                        if !title.is_empty() {
+                            title.push(' ');
+                            remaining -= 1;
+                        }
+                        for ch in word.chars().take(remaining) {
+                            title.push(ch);
+                            remaining -= 1;
+                        }
+                    }
                     (title, Payload::Text(Arc::new(text)), None)
                 }
                 Raw::Files(paths) => {
@@ -293,13 +364,7 @@ impl Store {
                 Raw::Image { mime, bytes } => {
                     let format =
                         image::ImageFormat::from_mime_type(&mime).context("不支持的图片格式")?;
-                    let mut reader = image::ImageReader::with_format(Cursor::new(&bytes), format);
-                    let mut limits = image::Limits::default();
-                    limits.max_alloc = Some(64 * 1024 * 1024);
-                    limits.max_image_width = Some(16384);
-                    limits.max_image_height = Some(16384);
-                    reader.limits(limits);
-                    let image = reader.decode().context("图片读取失败")?;
+                    let image = decode_image(Cursor::new(&bytes), format)?;
                     let filename = format!("{id}.{}", format.extensions_str()[0]);
                     private_write(&self.root.join(&filename), &bytes)?;
                     let thumbname = format!("{id}.thumb.png");
@@ -327,7 +392,9 @@ impl Store {
                 payload,
                 thumbnail,
             };
-            entry.bytes = serde_json::to_vec(&entry)?.len() as u64 + 32;
+            let mut size = CountBytes(0);
+            serde_json::to_writer(&mut size, &entry)?;
+            entry.bytes = size.0 + 32;
             if let Payload::Image { file, .. } = &entry.payload {
                 entry.bytes += fs::metadata(self.root.join(file))?.len();
                 if let Some(thumb) = &entry.thumbnail {
@@ -389,9 +456,24 @@ fn valid_asset(name: &str) -> bool {
             && ext.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'.')
     })
 }
+struct CountBytes(u64);
+impl Write for CountBytes {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0 += bytes.len() as u64;
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 fn private_write(path: &Path, bytes: &[u8]) -> Result<()> {
+    private_write_with(path, |file| Ok(file.write_all(bytes)?))
+}
+
+fn private_write_with(path: &Path, write: impl FnOnce(&mut fs::File) -> Result<()>) -> Result<()> {
     let mut file = tempfile::NamedTempFile::new_in(path.parent().context("存储路径无效")?)?;
-    file.write_all(bytes)?;
+    write(file.as_file_mut())?;
     file.as_file().sync_all()?;
     file.persist(path).map_err(|e| e.error)?;
     Ok(())
@@ -570,6 +652,40 @@ mod tests {
         fs::remove_file(file).unwrap();
         assert!(store.restore(&store.entries[0].id).is_err());
     }
+
+    #[test]
+    fn preview_reads_original_pixels_and_search_reuses_unchanged_text() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(dir.path().to_owned()).unwrap();
+        store
+            .record(Raw::Text("第一行\nabc".repeat(8192)), now())
+            .unwrap();
+        let entry = &store.entries[0];
+        let Payload::Text(text) = &entry.payload else {
+            panic!("missing text")
+        };
+        assert!(Arc::ptr_eq(text, &entry.search_index));
+        let mut bytes = Cursor::new(Vec::new());
+        let mut image = image::RgbaImage::new(512, 128);
+        image.put_pixel(470, 80, image::Rgba([23, 47, 128, 255]));
+        image.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+        store
+            .record(
+                Raw::Image {
+                    mime: "image/png".into(),
+                    bytes: bytes.into_inner(),
+                },
+                now(),
+            )
+            .unwrap();
+        let entry = &store.entries[0];
+        let root = dir.path();
+        assert_eq!(entry.preview_image(root).unwrap(), image);
+        fs::remove_file(entry.image(root).unwrap()).unwrap();
+        assert!(entry.thumbnail(root).unwrap().exists());
+        assert!(entry.preview_image(root).is_err());
+    }
+
     #[test]
     fn deduplicates_bounds_expires_and_clear_removes_image_assets() {
         let dir = tempfile::tempdir().unwrap();

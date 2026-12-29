@@ -1,4 +1,7 @@
+#[path = "monitor_panel/dashboard.rs"]
+mod dashboard;
 use super::*;
+pub(super) use dashboard::Dashboard;
 use gpui_kit::base::{Disableable, FocusTrapElement};
 use starter::monitor::{Action, ProcessUsage, Sort, format_bytes};
 
@@ -15,6 +18,7 @@ pub(super) struct Actions {
 
 impl Launcher {
     pub(super) fn receive_monitor_snapshot(&mut self, snapshot: monitor::Snapshot) {
+        self.dashboard.push(&snapshot);
         self.monitor_snapshot = Some(Arc::new(snapshot));
         self.sync_monitor_selection();
     }
@@ -162,6 +166,7 @@ impl Launcher {
                     self.open_monitor_actions(window, cx);
                 }
             }
+            "p" if modifiers.platform && !event.is_held => self.toggle_monitor_pause(cx),
             "k" if (modifiers.platform || modifiers.control) && !event.is_held => {
                 self.open_monitor_actions(window, cx);
             }
@@ -588,6 +593,37 @@ impl Launcher {
     }
 
     pub(super) fn set_monitor_sampling(&mut self, enabled: bool) {
+        // Preserve a fresh selection across a quick panel switch. Hidden
+        // windows should not retain the process table or render stale results.
+        if !self.visible
+            || (enabled
+                && !self.dashboard.paused
+                && !self.monitor_sampling
+                && self
+                    .monitor_snapshot
+                    .as_ref()
+                    .is_some_and(|s| s.sampled_at.elapsed() > Duration::from_secs(3)))
+        {
+            self.monitor_snapshot = None;
+            self.monitor_ranked = Arc::from([]);
+        }
+        if !enabled {
+            self.dashboard = Dashboard::default();
+        }
+        let enabled = enabled && !self.dashboard.paused;
+        self.send_monitor_command(enabled);
+    }
+
+    fn toggle_monitor_pause(&mut self, cx: &mut Context<Self>) {
+        if self.monitor_snapshot.is_none() {
+            return;
+        }
+        self.dashboard.paused = !self.dashboard.paused;
+        self.send_monitor_command(!self.dashboard.paused);
+        cx.notify();
+    }
+
+    fn send_monitor_command(&mut self, enabled: bool) {
         if self.monitor_sampling != enabled {
             if let Some(worker) = &self.monitor_worker {
                 let _ = worker.send(enabled);
@@ -598,7 +634,12 @@ impl Launcher {
 
     pub(super) fn monitor_screen(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let mut overview = div().w_full().flex().gap_2();
+        let mut overview = div()
+            .w_full()
+            .h(px(133.))
+            .rounded_xl()
+            .bg(theme.muted)
+            .into_any_element();
         let mut rows = div()
             .flex_1()
             .text_center()
@@ -608,43 +649,10 @@ impl Launcher {
             .into_any_element();
         let mut count = "正在采样…".to_string();
         if let Some(snapshot) = &self.monitor_snapshot {
-            overview = overview
-                .child(metric(
-                    "CPU",
-                    format!("{:.1}%", snapshot.cpu_percent),
-                    snapshot.cpu_percent / 100.0,
-                    theme.primary,
-                    cx,
-                ))
-                .child(metric(
-                    "内存",
-                    format!(
-                        "{} / {}",
-                        format_bytes(snapshot.memory_used),
-                        format_bytes(snapshot.memory_total)
-                    ),
-                    ratio(snapshot.memory_used, snapshot.memory_total),
-                    theme.info,
-                    cx,
-                ))
-                .child(metric(
-                    "启动盘已用",
-                    if snapshot.disk_total == 0 {
-                        "暂不可用".into()
-                    } else {
-                        format!(
-                            "{} / {}",
-                            format_bytes(snapshot.disk_used),
-                            format_bytes(snapshot.disk_total)
-                        )
-                    },
-                    ratio(snapshot.disk_used, snapshot.disk_total),
-                    theme.warning,
-                    cx,
-                ));
+            overview = self.dashboard.render(snapshot, cx);
             let ranked = self.monitor_ranked.clone();
             count = format!("{} 项", ranked.len());
-            if snapshot.sampled_at.elapsed() > Duration::from_secs(3) {
+            if !self.dashboard.paused && snapshot.sampled_at.elapsed() > Duration::from_secs(3) {
                 count.push_str(" · 更新中…");
             }
             rows = if ranked.is_empty() {
@@ -690,10 +698,9 @@ impl Launcher {
             .capture_key_down(cx.listener(Self::key_down))
             .child(
                 div()
-                    .h(px(38.))
+                    .h(px(46.))
                     .flex_shrink_0()
                     .px_5()
-                    .pt_2()
                     .flex()
                     .items_center()
                     .justify_between()
@@ -702,46 +709,76 @@ impl Launcher {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .text_color(theme.primary)
-                            .text_size(px(12.))
+                            .text_color(theme.foreground)
+                            .text_size(px(14.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .child(Icon::new(IconName::Activity).with_size(px(14.)))
                             .child("系统监控"),
                     )
                     .child(
-                        Button::new("monitor-close")
-                            .label("Esc 返回")
-                            .ghost()
-                            .small()
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.input.update(cx, |input, cx| {
-                                    input.set_value("", window, cx);
-                                    input.focus(window, cx);
-                                });
-                                this.search(cx);
-                            })),
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_size(px(11.))
+                                    .text_color(theme.muted_foreground)
+                                    .child(if self.dashboard.paused {
+                                        "采样已暂停"
+                                    } else {
+                                        "最近 60 次采样"
+                                    }),
+                            )
+                            .child(
+                                Button::new("monitor-pause")
+                                    .ghost()
+                                    .small()
+                                    .label(if self.dashboard.paused {
+                                        "继续"
+                                    } else {
+                                        "暂停"
+                                    })
+                                    .tooltip("暂停或继续采样  ⌘P")
+                                    .disabled(self.monitor_snapshot.is_none())
+                                    .on_click(
+                                        cx.listener(|this, _, _, cx| this.toggle_monitor_pause(cx)),
+                                    ),
+                            )
+                            .child(
+                                Button::new("monitor-close")
+                                    .label("Esc 返回")
+                                    .ghost()
+                                    .small()
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.input.update(cx, |input, cx| {
+                                            input.set_value("", window, cx);
+                                            input.focus(window, cx);
+                                        });
+                                        this.search(cx);
+                                    })),
+                            ),
                     ),
             )
             .child(
                 div()
-                    .px_5()
-                    .py_2()
+                    .mx_4()
+                    .px_2()
+                    .py_1()
                     .flex_shrink_0()
-                    .border_b_1()
+                    .rounded_xl()
+                    .bg(theme.muted)
+                    .border_1()
                     .border_color(theme.border)
                     .child(
-                        Input::new(&self.input)
-                            .large()
-                            .appearance(false)
-                            .font_family(theme.mono_font_family.clone())
-                            .prefix(
-                                Icon::new(IconName::Search)
-                                    .with_size(px(18.))
-                                    .text_color(theme.primary),
-                            ),
+                        Input::new(&self.input).large().appearance(false).prefix(
+                            Icon::new(IconName::Search)
+                                .with_size(px(18.))
+                                .text_color(theme.primary),
+                        ),
                     ),
             )
-            .child(div().px_3().py_3().flex_shrink_0().child(overview))
+            .child(div().px_4().pt_2().flex_shrink_0().child(overview))
             .child(
                 div()
                     .px_6()
@@ -763,6 +800,7 @@ impl Launcher {
                         |(sort, label, width)| {
                             Button::new(label)
                                 .w(px(width))
+                                .justify_end()
                                 .label(if self.monitor_sort == sort {
                                     format!("{label} ↓")
                                 } else {
@@ -783,13 +821,14 @@ impl Launcher {
                                 }))
                         },
                     ))
-                    .child(div().w(px(48.))),
+                    .child(div().w(px(24.))),
             )
             .child(rows)
             .child(
                 div()
                     .px_5()
-                    .py_3()
+                    .py_2()
+                    .bg(theme.muted)
                     .flex_shrink_0()
                     .border_t_1()
                     .border_color(theme.border)
@@ -798,8 +837,14 @@ impl Launcher {
                     .gap_1()
                     .text_size(px(10.))
                     .text_color(theme.muted_foreground)
-                    .child("↑↓ 选择 · Enter / ⌘K 操作 · ⌘Enter 定位 · Shift Enter 复制路径")
-                    .child(self.status.clone()),
+                    .child("↑↓ 选择    ↵ / ⌘K 操作    ⌘↵ 定位    ⇧↵ 复制路径    ⌘P 暂停或继续")
+                    .child(
+                        if self.dashboard.paused && self.status.starts_with("每秒更新") {
+                            "已暂停采样，继续后重新计算速率".into()
+                        } else {
+                            self.status.clone()
+                        },
+                    ),
             )
             .when(self.monitor_actions.is_some(), |screen| {
                 screen.child(self.monitor_action_menu(cx))
@@ -816,7 +861,9 @@ impl Launcher {
         let row = &snapshot.processes[index];
         let theme = cx.theme();
         let icon = row.path.as_ref().and_then(|path| self.icons.get(path));
-        let detail = if row
+        let detail = if let [process] = row.members.as_slice() {
+            format!("PID {}", process.pid)
+        } else if row
             .path
             .as_ref()
             .is_some_and(|p| p.extension().is_some_and(|e| e == "app"))
@@ -955,48 +1002,6 @@ impl Launcher {
             )
             .into_any_element()
     }
-}
-
-fn metric(
-    label: &str,
-    value: String,
-    usage: f32,
-    color: Hsla,
-    cx: &Context<Launcher>,
-) -> AnyElement {
-    let theme = cx.theme();
-    div()
-        .flex_1()
-        .min_w_0()
-        .p_3()
-        .border_1()
-        .border_color(theme.border)
-        .rounded_md()
-        .flex()
-        .flex_col()
-        .gap_2()
-        .child(
-            div()
-                .text_size(px(11.))
-                .text_color(theme.muted_foreground)
-                .child(label.to_owned()),
-        )
-        .child(
-            div()
-                .text_size(px(15.))
-                .font_weight(FontWeight::SEMIBOLD)
-                .font_family(theme.mono_font_family.clone())
-                .text_ellipsis()
-                .child(value),
-        )
-        .child(
-            div()
-                .h(px(4.))
-                .w_full()
-                .bg(theme.border)
-                .child(div().h_full().w(relative(usage.clamp(0.0, 1.0))).bg(color)),
-        )
-        .into_any_element()
 }
 
 fn menu_section_label(label: &str, color: Hsla) -> AnyElement {

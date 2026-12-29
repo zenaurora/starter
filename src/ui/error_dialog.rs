@@ -1,8 +1,8 @@
+use gpui::*;
 use gpui_kit::component::{
     ActiveTheme,
     button::{Button, ButtonVariants},
 };
-use gpui_kit::*;
 
 pub enum Event {
     Close,

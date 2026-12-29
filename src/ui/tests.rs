@@ -1,124 +1,113 @@
 use super::*;
 use core::prelude::v1::test;
-use gpui_kit::{InputEvent, base::Root, test::TestWindowExt};
+use gpui::InputEvent;
+use gpui_kit::base::Root;
+use gpui_kit::test::TestWindowExt;
 
-fn fixture(cx: &mut TestAppContext) -> (WindowHandle<Root>, Entity<Launcher>) {
-    cx.update(gpui_kit::init);
-    let (window, launcher) = cx.update(|cx| {
-        gpui_kit::open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds {
-                    origin: Point::default(),
-                    size: size(px(720.), px(560.)),
-                })),
-                ..Default::default()
-            },
-            cx,
-            |window, cx| {
-                cx.new(|cx| {
-                    let input = cx.new(|cx| InputState::new(window, cx));
-                    input.update(cx, |input, cx| input.focus(window, cx));
-                    let config = Config {
-                        auto_check_updates: false,
-                        ..Config::default()
-                    };
-                    appearance::apply(config.theme, &config, window, cx);
-                    let (worker, _) = async_channel::unbounded();
-                    let (reminder_worker, _) = async_channel::unbounded();
-                    let (clipboard_worker, _) = async_channel::unbounded();
-                    let results = (0..3)
-                        .map(|i| Candidate {
-                            id: format!("file-{i}"),
-                            title: format!("File {i}"),
-                            detail: String::new(),
-                            path: PathBuf::from(format!("/file-{i}")),
-                            kind: Kind::File,
-                            aliases: Vec::new(),
-                        })
-                        .collect();
-                    Launcher {
-                        input,
-                        settings: None,
-                        settings_subscription: None,
-                        settings_return_view: None,
-                        workbench: None,
-                        active_view: ActiveView::Launcher,
-                        workbench_subscription: None,
-                        software_panel: None,
-                        software_inventory: Default::default(),
-                        software_subscription: None,
-                        error_dialog: None,
-                        error_dialog_subscription: None,
-                        icons: Icons::new().0,
-                        home_display: dirs::home_dir()
-                            .map(|path| path.display().to_string())
-                            .unwrap_or_default(),
-                        config,
-                        config_path: std::env::temp_dir().join("starter-ui-test-config.toml"),
-                        shell: None,
-                        history: History::empty(
-                            std::env::temp_dir().join("starter-ui-test-history.json"),
-                        ),
-                        catalog: Catalog::default(),
-                        clipboard_entries: vec![],
-                        clipboard_root: std::env::temp_dir().join("starter-ui-test-clipboard"),
-                        clipboard_preview: None,
-                        clipboard_worker,
-                        clipboard_restore_pending: false,
-                        clipboard_hide_after_restore: false,
-                        clipboard_error: None,
-                        uninstall_targets: vec![],
-                        uninstall_confirmation: None,
-                        uninstall_busy: false,
-                        uninstall_task: None,
-                        uninstall_task_subscription: None,
-                        power_confirmation: None,
-                        power_busy: false,
-                        reminder_entries: vec![],
-                        reminder_worker,
-                        reminder_panel: None,
-                        reminder_subscription: None,
-                        reminder_draft: None,
-                        reminder_pending: false,
-                        reminder_feedback: None,
-                        notification_warning: None,
-                        monitor_snapshot: None,
-                        monitor_ranked: Arc::from([]),
-                        monitor_worker: None,
-                        monitor_sampling: false,
-                        monitor_sort: monitor::Sort::default(),
-                        monitor_selected: None,
-                        monitor_scroll: UniformListScrollHandle::new(),
-                        monitor_actions: None,
-                        dialog_focus: cx.focus_handle(),
-                        candidates: Vec::new(),
-                        results,
-                        selected: 0,
-                        query: Query::parse(""),
-                        generation: 0,
-                        catalog_generation: 0,
-                        worker,
-                        cancelled: Arc::new(AtomicBool::new(false)),
-                        scroll: UniformListScrollHandle::new(),
-                        status: String::new(),
-                        visible: true,
-                        activation_generation: 0,
-                        searching: false,
-                        update_status: UpdateStatus::Idle,
-                        update_release: None,
-                        update_cancelled: Arc::new(AtomicBool::new(false)),
-                        _subscriptions: vec![Launcher::observe_activation(window, cx)],
-                        _tasks: Vec::new(),
-                    }
+pub(super) fn fixture(cx: &mut TestAppContext) -> (WindowHandle<Root>, Entity<Launcher>) {
+    crate::ui_test::window(cx, size(px(720.), px(560.)), |window, cx| {
+        cx.new(|cx| {
+            let input = cx.new(|cx| InputState::new(window, cx));
+            input.update(cx, |input, cx| input.focus(window, cx));
+            let config = Config {
+                auto_check_updates: false,
+                ..Config::default()
+            };
+            appearance::apply(config.theme, &config, window, cx);
+            let (worker, _) = async_channel::unbounded();
+            let (reminder_worker, _) = async_channel::unbounded();
+            let (clipboard_worker, _) = async_channel::unbounded();
+            let results = (0..3)
+                .map(|i| Candidate {
+                    id: format!("file-{i}"),
+                    title: format!("File {i}"),
+                    detail: String::new(),
+                    path: PathBuf::from(format!("/file-{i}")),
+                    kind: Kind::File,
+                    aliases: Vec::new(),
                 })
-            },
-        )
-        .unwrap()
-    });
-    (window.downcast().unwrap(), launcher)
+                .collect();
+            Launcher {
+                input,
+                settings: None,
+                settings_subscription: None,
+                settings_return_view: None,
+                workbench: None,
+                active_view: ActiveView::Launcher,
+                workbench_subscription: None,
+                software_panel: None,
+                software_inventory: Default::default(),
+                software_subscription: None,
+                error_dialog: None,
+                error_dialog_subscription: None,
+                icons: Icons::new().0,
+                home_display: dirs::home_dir()
+                    .map(|path| path.display().to_string())
+                    .unwrap_or_default(),
+                config,
+                config_path: std::env::temp_dir().join("starter-ui-test-config.toml"),
+                wallpaper_timer: None,
+                shell: None,
+                history: History::empty(std::env::temp_dir().join("starter-ui-test-history.json")),
+                catalog: Catalog::default(),
+                clipboard_entries: vec![],
+                clipboard_root: std::env::temp_dir().join("starter-ui-test-clipboard"),
+                clipboard_preview: Default::default(),
+                clipboard_worker,
+                clipboard_restore_pending: false,
+                clipboard_hide_after_restore: false,
+                clipboard_error: None,
+                uninstall_targets: vec![],
+                uninstall_confirmation: None,
+                uninstall_busy: false,
+                uninstall_task: None,
+                uninstall_task_subscription: None,
+                power_confirmation: None,
+                power_busy: false,
+                reminder_entries: vec![],
+                reminder_worker,
+                reminder_panel: None,
+                reminder_subscription: None,
+                reminder_draft: None,
+                reminder_pending: false,
+                reminder_feedback: None,
+                notification_warning: None,
+                dashboard: Default::default(),
+                monitor_snapshot: None,
+                monitor_ranked: Arc::from([]),
+                monitor_worker: None,
+                monitor_sampling: false,
+                monitor_sort: monitor::Sort::default(),
+                monitor_selected: None,
+                monitor_scroll: UniformListScrollHandle::new(),
+                monitor_actions: None,
+                dialog_focus: cx.focus_handle(),
+                candidates: Vec::new(),
+                results,
+                selected: 0,
+                query: Query::parse(""),
+                generation: 0,
+                catalog_generation: 0,
+                worker,
+                cancelled: Arc::new(AtomicBool::new(false)),
+                scroll: UniformListScrollHandle::new(),
+                status: String::new(),
+                visible: true,
+                activation_generation: 0,
+                searching: false,
+                choosing_scope: false,
+                file_cache_timer: None,
+                update_status: UpdateStatus::Idle,
+                update_release: None,
+                update_cancelled: Arc::new(AtomicBool::new(false)),
+                _subscriptions: vec![Launcher::observe_activation(window, cx)],
+                _tasks: Vec::new(),
+            }
+        })
+    })
 }
 
-#[gpui_kit::test]
+#[gpui::test]
 fn slash_lists_component_entries_without_searching_apps(cx: &mut TestAppContext) {
     let (handle, launcher) = fixture(cx);
     let (worker, commands) = async_channel::bounded(8);
@@ -185,7 +174,7 @@ fn slash_lists_component_entries_without_searching_apps(cx: &mut TestAppContext)
     .unwrap();
 }
 
-#[gpui_kit::test]
+#[gpui::test]
 fn slash_filtering_and_enter_open_the_selected_mode(cx: &mut TestAppContext) {
     let (handle, launcher) = fixture(cx);
     let (worker, _commands) = async_channel::bounded(8);
@@ -259,7 +248,7 @@ fn slash_filtering_and_enter_open_the_selected_mode(cx: &mut TestAppContext) {
     }
 }
 
-#[gpui_kit::test]
+#[gpui::test]
 fn workbench_search_opens_with_seed_and_escape_returns_to_launcher(cx: &mut TestAppContext) {
     let (handle, launcher) = fixture(cx);
     let dir = tempfile::tempdir().unwrap();
@@ -307,7 +296,7 @@ fn workbench_search_opens_with_seed_and_escape_returns_to_launcher(cx: &mut Test
     }
 }
 
-#[gpui_kit::test]
+#[gpui::test]
 fn uninstall_task_preserves_focus_keys_output_and_reopen_state(cx: &mut TestAppContext) {
     let (handle, launcher) = fixture(cx);
     let (panel, events) = cx
@@ -402,7 +391,7 @@ fn uninstall_task_preserves_focus_keys_output_and_reopen_state(cx: &mut TestAppC
         .unwrap();
 }
 
-#[gpui_kit::test]
+#[gpui::test]
 fn activation_restores_search_focus_and_arrow_navigation(cx: &mut TestAppContext) {
     let (handle, launcher) = fixture(cx);
     // A platform activation can arrive after showing the popup. Reproduce a
@@ -440,7 +429,7 @@ fn activation_restores_search_focus_and_arrow_navigation(cx: &mut TestAppContext
         .unwrap();
 }
 
-#[gpui_kit::test]
+#[gpui::test]
 fn repeated_completed_operations_do_not_accumulate_task_handles(cx: &mut TestAppContext) {
     let (handle, launcher) = fixture(cx);
     for operation in 0..100 {
@@ -461,7 +450,7 @@ fn repeated_completed_operations_do_not_accumulate_task_handles(cx: &mut TestApp
     }
 }
 
-#[gpui_kit::test]
+#[gpui::test]
 fn late_app_scan_leaves_an_in_flight_file_search_untouched(cx: &mut TestAppContext) {
     let (handle, launcher) = fixture(cx);
     // Reproduce the race: showing the window queues an application scan, then the
@@ -503,7 +492,7 @@ fn late_app_scan_leaves_an_in_flight_file_search_untouched(cx: &mut TestAppConte
     .unwrap();
 }
 
-#[gpui_kit::test]
+#[gpui::test]
 fn app_scan_refreshes_the_app_list(cx: &mut TestAppContext) {
     let (handle, launcher) = fixture(cx);
     // The other half: in Apps mode the scan must re-rank so newly installed apps appear.
@@ -524,7 +513,7 @@ fn app_scan_refreshes_the_app_list(cx: &mut TestAppContext) {
     .unwrap();
 }
 
-#[gpui_kit::test]
+#[gpui::test]
 fn settings_tab_switch_preserves_escape_and_returns_search_focus(cx: &mut TestAppContext) {
     let (handle, launcher) = fixture(cx);
     cx.update_window(handle.into(), |_, window, cx| {
@@ -550,7 +539,7 @@ fn settings_tab_switch_preserves_escape_and_returns_search_focus(cx: &mut TestAp
     .unwrap();
 }
 
-#[gpui_kit::test]
+#[gpui::test]
 fn update_progress_prevents_parallel_checks_and_survives_settings_close(cx: &mut TestAppContext) {
     let (handle, launcher) = fixture(cx);
     cx.update_window(handle.into(), |_, window, cx| {
@@ -579,7 +568,7 @@ fn update_progress_prevents_parallel_checks_and_survives_settings_close(cx: &mut
     .unwrap();
 }
 
-#[gpui_kit::test]
+#[gpui::test]
 fn escape_closes_key_dropdown_before_settings_and_cancel_preserves_keys(cx: &mut TestAppContext) {
     let (handle, launcher) = fixture(cx);
     let original = launcher.read_with(cx, |this, _| this.config.launcher_hotkey.clone());
@@ -625,7 +614,7 @@ fn escape_closes_key_dropdown_before_settings_and_cancel_preserves_keys(cx: &mut
     .unwrap();
 }
 
-#[gpui_kit::test]
+#[gpui::test]
 fn clipboard_and_uninstall_modes_do_not_require_disk_search_roots(cx: &mut TestAppContext) {
     let (handle, launcher) = fixture(cx);
     cx.update_window(handle.into(), |_, window, cx| {
@@ -660,7 +649,7 @@ fn clipboard_and_uninstall_modes_do_not_require_disk_search_roots(cx: &mut TestA
     .unwrap();
 }
 
-#[gpui_kit::test]
+#[gpui::test]
 fn clipboard_snapshot_preserves_selection_and_late_app_scan_leaves_it_untouched(
     cx: &mut TestAppContext,
 ) {
@@ -703,7 +692,7 @@ fn clipboard_snapshot_preserves_selection_and_late_app_scan_leaves_it_untouched(
     .unwrap();
 }
 
-#[gpui_kit::test]
+#[gpui::test]
 fn default_search_finds_commands_and_restart_confirmation_ignores_plain_enter(
     cx: &mut TestAppContext,
 ) {
@@ -746,7 +735,7 @@ fn default_search_finds_commands_and_restart_confirmation_ignores_plain_enter(
     .unwrap();
 }
 
-#[gpui_kit::test]
+#[gpui::test]
 fn quick_reminder_previews_and_submits_once_without_touching_disk_or_notifications(
     cx: &mut TestAppContext,
 ) {
@@ -791,7 +780,7 @@ fn quick_reminder_previews_and_submits_once_without_touching_disk_or_notificatio
     .unwrap();
 }
 
-#[gpui_kit::test]
+#[gpui::test]
 fn reminder_panel_owns_focus_presets_and_escape_returns_to_search(cx: &mut TestAppContext) {
     let (handle, launcher) = fixture(cx);
     let (sender, receiver) = async_channel::unbounded();
@@ -827,7 +816,7 @@ fn reminder_panel_owns_focus_presets_and_escape_returns_to_search(cx: &mut TestA
     .unwrap();
 }
 
-#[gpui_kit::test]
+#[gpui::test]
 fn mode_navigation_fits_the_launcher_width(cx: &mut TestAppContext) {
     let (handle, _) = fixture(cx);
     cx.run_until_parked();
@@ -857,7 +846,7 @@ fn mode_navigation_fits_the_launcher_width(cx: &mut TestAppContext) {
     .unwrap();
 }
 
-#[gpui_kit::test]
+#[gpui::test]
 fn monitor_filters_sorts_and_samples_only_while_its_panel_is_open(cx: &mut TestAppContext) {
     let (handle, launcher) = fixture(cx);
     let (sender, receiver) = std::sync::mpsc::channel();
@@ -914,6 +903,7 @@ fn monitor_snapshot() -> monitor::Snapshot {
         memory_total: 16 << 30,
         disk_used: 100 << 30,
         disk_total: 500 << 30,
+        metrics: monitor::Metrics::default(),
         processes: [
             ("Alpha", 30., 100 << 20),
             ("Beta", 20., 300 << 20),
@@ -942,7 +932,7 @@ fn monitor_snapshot() -> monitor::Snapshot {
     }
 }
 
-#[gpui_kit::test]
+#[gpui::test]
 fn monitor_selection_tracks_identity_across_live_ranking_sorting_and_filtering(
     cx: &mut TestAppContext,
 ) {
@@ -1005,7 +995,7 @@ fn monitor_selection_tracks_identity_across_live_ranking_sorting_and_filtering(
     .unwrap();
 }
 
-#[gpui_kit::test]
+#[gpui::test]
 fn monitor_actions_keep_the_sampled_target_and_escape_preserves_the_filter(
     cx: &mut TestAppContext,
 ) {
@@ -1055,7 +1045,7 @@ fn monitor_actions_keep_the_sampled_target_and_escape_preserves_the_filter(
     .unwrap();
 }
 
-#[gpui_kit::test]
+#[gpui::test]
 fn monitor_destructive_actions_require_confirmation_and_ignore_plain_or_held_enter(
     cx: &mut TestAppContext,
 ) {
@@ -1123,7 +1113,7 @@ fn monitor_destructive_actions_require_confirmation_and_ignore_plain_or_held_ent
     .unwrap();
 }
 
-#[gpui_kit::test]
+#[gpui::test]
 fn monitor_confirming_a_stale_target_reports_failure_without_closing_the_panel(
     cx: &mut TestAppContext,
 ) {
@@ -1160,7 +1150,7 @@ fn monitor_confirming_a_stale_target_reports_failure_without_closing_the_panel(
     .unwrap();
 }
 
-#[gpui_kit::test]
+#[gpui::test]
 fn monitor_normal_quit_sends_the_request_without_an_extra_confirmation(cx: &mut TestAppContext) {
     let (handle, launcher) = fixture(cx);
     cx.update_window(handle.into(), |_, window, cx| {
@@ -1194,7 +1184,7 @@ fn monitor_normal_quit_sends_the_request_without_an_extra_confirmation(cx: &mut 
     .unwrap();
 }
 
-#[gpui_kit::test]
+#[gpui::test]
 fn monitor_actions_support_keyboard_focus_navigation_and_activation(cx: &mut TestAppContext) {
     let (handle, launcher) = fixture(cx);
     cx.update_window(handle.into(), |_, window, cx| {
@@ -1270,7 +1260,7 @@ fn monitor_actions_support_keyboard_focus_navigation_and_activation(cx: &mut Tes
     assert!(launcher.read_with(cx, |this, _| this.status.starts_with("退出失败：")));
 }
 
-#[gpui_kit::test]
+#[gpui::test]
 fn monitor_context_menu_keeps_the_list_visible_and_closes_on_an_outside_click(
     cx: &mut TestAppContext,
 ) {
@@ -1341,7 +1331,7 @@ fn monitor_context_menu_keeps_the_list_visible_and_closes_on_an_outside_click(
     .unwrap();
 }
 
-#[gpui_kit::test]
+#[gpui::test]
 fn monitor_long_application_names_and_paths_keep_actions_inside_the_window(
     cx: &mut TestAppContext,
 ) {
@@ -1418,7 +1408,7 @@ fn monitor_long_application_names_and_paths_keep_actions_inside_the_window(
     .unwrap();
 }
 
-#[gpui_kit::test]
+#[gpui::test]
 fn monitor_previous_action_result_cannot_replace_a_new_panel(cx: &mut TestAppContext) {
     let (handle, launcher) = fixture(cx);
     cx.update_window(handle.into(), |_, window, cx| {
@@ -1454,6 +1444,46 @@ fn monitor_previous_action_result_cannot_replace_a_new_panel(cx: &mut TestAppCon
             cx.read_from_clipboard().and_then(|item| item.text()),
             Some("/Applications/Fixture Beta.app".into())
         );
+    })
+    .unwrap();
+}
+
+#[gpui::test]
+fn monitor_metric_tabs_and_pause_leave_process_actions_available(cx: &mut TestAppContext) {
+    let (handle, launcher) = fixture(cx);
+    let (sender, commands) = std::sync::mpsc::channel();
+    cx.update_window(handle.into(), |_, window, cx| {
+        launcher.update(cx, |this, cx| {
+            this.monitor_worker = Some(sender);
+            this.open_monitor(window, cx);
+            let mut snapshot = monitor_snapshot();
+            snapshot.metrics.gpu = Some(monitor::Gpu {
+                utilization: Some(78),
+                ..Default::default()
+            });
+            this.receive_monitor_snapshot(snapshot);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(commands.try_recv().unwrap());
+    cx.update_window(handle.into(), |_, window, cx| {
+        let mut last = px(0.);
+        for i in 0..6usize {
+            let id = ("monitor-metric", i);
+            let bounds = window.find(id).bounds();
+            assert!(bounds.left() >= last && bounds.right() <= px(720.));
+            last = bounds.right();
+            window.click(id, cx);
+        }
+        window.click("monitor-pause", cx);
+        assert!(!commands.try_recv().unwrap());
+        assert!(launcher.read(cx).dashboard.paused);
+        window.press("enter", cx);
+        assert!(launcher.read(cx).monitor_actions.is_some());
+        window.press("escape", cx);
+        window.click("monitor-pause", cx);
+        assert!(commands.try_recv().unwrap());
     })
     .unwrap();
 }

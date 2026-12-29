@@ -1,7 +1,7 @@
 use anyhow::{Result, bail};
 use async_channel::{Receiver, Sender};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState, hotkey::HotKey};
-use gpui_kit::{App, Window};
+use gpui::{App, Window};
 use starter::{
     config::Config,
     hotkeys::{self, Action},
@@ -19,6 +19,7 @@ pub enum Event {
     Applications(Vec<String>),
     OpenSettings,
     OpenReminders,
+    NextWallpaper,
     OpenSystem,
     OpenConfig,
     Reload,
@@ -47,6 +48,10 @@ impl Shell {
             (MenuItem::new("打开 Starter", true, None), Event::Toggle),
             (MenuItem::new("快速提醒…", true, None), Event::OpenReminders),
             (
+                MenuItem::new("下一张壁纸", true, None),
+                Event::NextWallpaper,
+            ),
+            (
                 MenuItem::new("系统命令与设置…", true, None),
                 Event::OpenSystem,
             ),
@@ -59,8 +64,8 @@ impl Shell {
             ),
             (MenuItem::new("退出 Starter", true, None), Event::Quit),
         ];
-        for (i, (item, _)) in items.iter().enumerate() {
-            if i == 6 {
+        for (item, event) in &items {
+            if matches!(event, Event::Refresh) {
                 menu.append(&PredefinedMenuItem::separator())?;
             }
             menu.append(item)?;
@@ -107,6 +112,7 @@ impl Shell {
             .find(|(key, _)| key.id() == id)
             .map(|(_, action)| match action {
                 Action::Toggle => Event::Toggle,
+                Action::NextWallpaper => Event::NextWallpaper,
                 Action::Applications(apps) => Event::Applications(apps.clone()),
             })
     }

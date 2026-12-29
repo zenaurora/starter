@@ -14,16 +14,13 @@ mod settings {
     use hotkey_editor::{HotkeyEditor, key_label};
 
     use crate::appearance;
+    use gpui::{prelude::FluentBuilder, *};
     use gpui_kit::assets::IconName;
-    use gpui_kit::{
-        component::{
-            ActiveTheme, Disableable, Sizable,
-            button::{Button, ButtonVariants},
-            input::{Input, InputEvent, InputState, Textarea, TextareaState},
-            switch::Switch,
-        },
-        prelude::FluentBuilder,
-        *,
+    use gpui_kit::component::{
+        ActiveTheme, Disableable, Sizable,
+        button::{Button, ButtonVariants},
+        input::{Input, InputEvent, InputState, Textarea, TextareaState},
+        switch::Switch,
     };
     use starter::updates::{self, Status as UpdateStatus};
     use starter::{
@@ -1446,27 +1443,12 @@ mod settings {
         use gpui_kit::test::TestWindowExt;
 
         fn fixture(cx: &mut TestAppContext) -> (WindowHandle<Root>, Entity<Settings>) {
-            cx.update(gpui_kit::init);
-            let (handle, settings) = cx.update(|cx| {
-                gpui_kit::open_window(
-                    WindowOptions {
-                        window_bounds: Some(WindowBounds::Windowed(Bounds {
-                            origin: Point::default(),
-                            size: size(px(720.), px(560.)),
-                        })),
-                        ..Default::default()
-                    },
-                    cx,
-                    |window, cx| {
-                        cx.new(|cx| Settings::new(&Config::default(), Vec::new(), window, cx))
-                    },
-                )
-                .unwrap()
-            });
-            (handle.downcast().unwrap(), settings)
+            crate::ui_test::window(cx, size(px(720.), px(560.)), |window, cx| {
+                cx.new(|cx| Settings::new(&Config::default(), Vec::new(), window, cx))
+            })
         }
 
-        #[gpui_kit::test]
+        #[gpui::test]
         fn login_toggle_is_a_draft_and_cancel_does_not_save(cx: &mut TestAppContext) {
             let (handle, settings) = fixture(cx);
             let saved = std::rc::Rc::new(std::cell::Cell::new(false));
@@ -1502,7 +1484,7 @@ mod settings {
             assert!(saved.get());
         }
 
-        #[gpui_kit::test]
+        #[gpui::test]
         fn overview_opens_only_the_requested_editor_and_cancel_discards_pending_targets(
             cx: &mut TestAppContext,
         ) {
@@ -1539,7 +1521,7 @@ mod settings {
             .unwrap();
         }
 
-        #[gpui_kit::test]
+        #[gpui::test]
         fn adding_a_group_returns_to_overview_and_escape_cancels_later_edits(
             cx: &mut TestAppContext,
         ) {
@@ -1583,7 +1565,7 @@ mod settings {
             .unwrap();
         }
 
-        #[gpui_kit::test]
+        #[gpui::test]
         fn clearing_clipboard_requires_confirmation_and_can_be_cancelled(cx: &mut TestAppContext) {
             use std::{cell::Cell, rc::Rc};
             let (handle, settings) = fixture(cx);
@@ -1624,7 +1606,7 @@ mod settings {
             assert_eq!(count.get(), 1);
         }
 
-        #[gpui_kit::test]
+        #[gpui::test]
         fn save_includes_pending_rule_and_shortcut_without_duplicating_added_rows(
             cx: &mut TestAppContext,
         ) {
@@ -1668,7 +1650,7 @@ mod settings {
             .unwrap();
         }
 
-        #[gpui_kit::test]
+        #[gpui::test]
         fn editing_a_disabled_shortcut_preserves_its_disabled_state(cx: &mut TestAppContext) {
             let (handle, settings) = fixture(cx);
             cx.update_window(handle.into(), |_, window, cx| {
@@ -1698,7 +1680,7 @@ mod settings {
             .unwrap();
         }
 
-        #[gpui_kit::test]
+        #[gpui::test]
         fn adding_and_removing_targets_keeps_other_inputs_and_picker_independent(
             cx: &mut TestAppContext,
         ) {
@@ -1798,14 +1780,15 @@ mod ui {
         worker,
     };
     use error_dialog::ErrorDialog;
+    use gpui::prelude::FluentBuilder;
+    use gpui::*;
+    use gpui_kit::TestSupportExt;
     use gpui_kit::assets::IconName;
     use gpui_kit::component::{
         ActiveTheme, Icon, Sizable,
         button::{Button, ButtonVariants},
         input::{Input, InputEvent, InputState},
     };
-    use gpui_kit::prelude::FluentBuilder;
-    use gpui_kit::*;
     use starter::{
         catalog::Catalog,
         clipboard,
@@ -1863,6 +1846,7 @@ mod ui {
         home_display: String,
         config: Config,
         config_path: PathBuf,
+        wallpaper_timer: Option<Task<()>>,
         // 持有托盘、全局快捷键管理器等系统资源，不是终端或命令行 shell。
         // Some 表示系统外壳已建立；None 时 hide() 会直接返回，避免窗口隐藏后难以再次呼出。
         // Some 不保证每个快捷键都注册成功，具体绑定仍可能有单独的警告。
@@ -1892,6 +1876,7 @@ mod ui {
         reminder_pending: bool,
         reminder_feedback: Option<String>,
         notification_warning: Option<String>,
+        dashboard: monitor_panel::Dashboard,
         monitor_snapshot: Option<Arc<monitor::Snapshot>>,
         monitor_ranked: Arc<[usize]>,
         monitor_worker: Option<std::sync::mpsc::Sender<bool>>,
@@ -1922,6 +1907,8 @@ mod ui {
         // 递增不会立刻终止旧任务；旧任务仍会醒来，但比较不通过就不会操作窗口。
         activation_generation: u64,
         searching: bool,
+        file_cache_timer: Option<Task<()>>,
+        choosing_scope: bool,
         update_status: UpdateStatus,
         update_release: Option<(String, Vec<updates::Asset>)>,
         update_cancelled: Arc<AtomicBool>,
@@ -2035,8 +2022,11 @@ mod ui {
                 cx.spawn_in(window, async move |this, cx| {
                     while let Ok(icon) = icon_events.recv().await {
                         if this
-                            .update_in(cx, |this, _, cx| {
+                            .update_in(cx, |this, window, cx| {
                                 this.icons.insert(icon);
+                                for image in this.icons.trim(this.visible) {
+                                    cx.drop_image(image, Some(window));
+                                }
                                 cx.notify();
                             })
                             .is_err()
@@ -2161,6 +2151,7 @@ mod ui {
                     .unwrap_or_default(),
                 config,
                 config_path,
+                wallpaper_timer: None,
                 shell,
                 history,
                 clipboard_entries: Vec::new(),
@@ -2187,6 +2178,7 @@ mod ui {
                 reminder_pending: false,
                 reminder_feedback: None,
                 notification_warning: None,
+                dashboard: Default::default(),
                 monitor_snapshot: None,
                 monitor_ranked: Arc::from([]),
                 monitor_worker: Some(monitor_worker),
@@ -2210,6 +2202,8 @@ mod ui {
                 visible: true,
                 activation_generation: 0,
                 searching: false,
+                file_cache_timer: None,
+                choosing_scope: false,
                 update_status: update_report.unwrap_or_default(),
                 update_release: None,
                 update_cancelled: Arc::new(AtomicBool::new(false)),
@@ -2771,6 +2765,7 @@ mod ui {
                     }));
                 }
                 ShellEvent::OpenSettings => self.open_settings(window, cx),
+                ShellEvent::NextWallpaper => {} // Never change the desktop from the monitor preview.
                 ShellEvent::OpenConfig => {
                     if let Err(problem) = platform::open_target(&self.config_path) {
                         self.status = format!("配置文件打开失败：{problem:#}");
@@ -2978,6 +2973,7 @@ mod ui {
                     BuiltinAction::Reminders => self.open_reminders("", window, cx),
                     BuiltinAction::Search(mode) => self.select_mode(mode, window, cx),
                     BuiltinAction::Preferences => self.open_settings(window, cx),
+                    BuiltinAction::Wallpapers | BuiltinAction::ChangeWallpaper(_) => {}
                     BuiltinAction::Monitor => self.open_monitor(window, cx),
                     BuiltinAction::Saved => {
                         self.open_workbench(workbench::Section::Saved, window, cx)
@@ -4090,6 +4086,7 @@ mod ui {
                     .unwrap_or_default(),
                 config,
                 config_path: std::env::temp_dir().join("starter-ui-test-config.toml"),
+                wallpaper_timer: None,
                 shell: None,
                 history: History::empty(std::env::temp_dir().join("starter-ui-test-history.json")),
                 catalog: Catalog::default(),
@@ -4117,6 +4114,7 @@ mod ui {
                 reminder_pending: false,
                 reminder_feedback: None,
                 notification_warning: None,
+                dashboard: Default::default(),
                 monitor_snapshot: None,
                 monitor_ranked: Arc::from([]),
                 monitor_worker: None,
@@ -4139,6 +4137,8 @@ mod ui {
                 visible: true,
                 activation_generation: 0,
                 searching: false,
+                file_cache_timer: None,
+                choosing_scope: false,
                 update_status: UpdateStatus::Idle,
                 update_release: None,
                 update_cancelled: Arc::new(AtomicBool::new(false)),
@@ -4168,6 +4168,7 @@ mod ui {
             memory_total: 16 << 30,
             disk_used: 100 << 30,
             disk_total: 500 << 30,
+            metrics: monitor::Metrics::default(),
             processes: [
                 ("Alpha", 30., 100 << 20),
                 ("Beta", 20., 300 << 20),
@@ -4199,99 +4200,19 @@ mod ui {
 #[path = "../src/worker.rs"]
 mod worker;
 
-use gpui_kit::*;
-
-gpui_kit::assets::icon_assets!(
-    ExtraIcons,
-    [
-        AppWindow,
-        Activity,
-        FolderSearch,
-        FolderPlus,
-        Keyboard,
-        Tag,
-        Command,
-        CornerDownLeft,
-        StarFill,
-        Clock,
-        BookOpen,
-        CircleCheck,
-        Circle,
-        FileText,
-        Link,
-        Ellipsis,
-        Pin,
-        Pencil,
-        TriangleAlert,
-        RefreshCw,
-        Clipboard
-    ]
-);
-
-struct AppAssets;
-impl AssetSource for AppAssets {
-    fn load(&self, path: &str) -> Result<Option<std::borrow::Cow<'static, [u8]>>> {
-        match ExtraIcons.load(path)? {
-            Some(bytes) => Ok(Some(bytes)),
-            None => gpui_kit::assets::Assets.load(path),
-        }
-    }
-    fn list(&self, path: &str) -> Result<Vec<SharedString>> {
-        let mut paths = gpui_kit::assets::Assets.list(path)?;
-        paths.extend(ExtraIcons.list(path)?);
-        Ok(paths)
-    }
-}
+#[path = "../src/desktop.rs"]
+mod desktop;
+#[cfg(test)]
+#[path = "../src/ui_test.rs"]
+mod ui_test;
 
 fn main() {
     if starter::updates::run_helper() {
         return;
     }
-    let background_launch = std::env::args_os().any(|arg| arg == starter::startup::BACKGROUND_ARG);
-    gpui_kit::application()
-        .with_assets(AppAssets)
-        .run(move |cx| {
-            gpui_kit::init(cx);
-            // 配置启动器窗口：固定尺寸、无标题栏的悬浮弹出窗口
-            let options = WindowOptions {
-                // 窗口大小 720x560，并在屏幕上居中显示
-                window_bounds: Some(WindowBounds::centered(size(px(720.), px(560.)), cx)),
-                // 不使用系统标题栏（采用自定义标题栏）
-                titlebar: None,
-                // Create a nonactivating NSPanel on macOS. The platform layer
-                // lowers its level so it does not cover IME candidate windows.
-                kind: WindowKind::PopUp,
-                // 禁止用户调整窗口大小
-                is_resizable: false,
-                // 禁止最小化窗口
-                is_minimizable: false,
-                // 应用标识符，用于平台层关联窗口与任务栏
-                app_id: Some("dev.starter.monitor-preview".into()),
-                focus: !background_launch,
-                show: !background_launch,
-                // 其余字段使用默认值
-                ..Default::default()
-            };
-            match gpui_kit::open_window(options, cx, |window, cx| {
-                platform::configure_launcher_window(window);
-                cx.new(|cx| {
-                    let mut launcher = ui::Launcher::monitor_preview(window, cx);
-                    if background_launch {
-                        launcher.start_background(window, cx);
-                    }
-                    launcher
-                })
-            }) {
-                Ok(_) => {
-                    cx.set_activation_policy(ActivationPolicy::Accessory);
-                    if !background_launch {
-                        cx.activate(true);
-                    }
-                }
-                Err(error) => {
-                    eprintln!("Cannot open Starter: {error:#}");
-                    cx.quit();
-                }
-            }
-        });
+    desktop::run(
+        "dev.starter.monitor-preview",
+        ui::Launcher::monitor_preview,
+        || {},
+    );
 }

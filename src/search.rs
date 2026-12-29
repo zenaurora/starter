@@ -1,3 +1,4 @@
+mod scope;
 use crate::{catalog::Application, config::Config, history::Usage};
 use grep_regex::RegexMatcherBuilder;
 use grep_searcher::{SearcherBuilder, sinks::UTF8};
@@ -6,9 +7,10 @@ use nucleo_matcher::{
     Config as MatcherConfig, Matcher, Utf32Str,
     pattern::{AtomKind, CaseMatching, Normalization, Pattern},
 };
+pub use scope::Scope;
 use std::{
     borrow::Cow,
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     io::Read,
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
@@ -19,6 +21,7 @@ const RANK_BATCH: usize = 4096;
 const EXACT_SCORE: u32 = 300_000;
 const FILE_LIMIT: usize = 100_000;
 const CONTENT_FILE_LIMIT: u64 = 2 * 1024 * 1024;
+const TYPO_SCORE_CACHE_LIMIT: usize = 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
@@ -69,6 +72,12 @@ pub struct Query {
 impl Query {
     pub fn parse(input: &str) -> Self {
         let input = input.trim_start();
+        if scope::has_prefix(input) {
+            return Self {
+                mode: Mode::Files,
+                text: input.trim_end().to_owned(),
+            };
+        }
         if let Some((action, rest)) = crate::system_commands::parse(input) {
             use crate::system_commands::Action;
             let mode = match action {
@@ -225,6 +234,7 @@ fn rank_with_preferences<'a, T: SearchEntry + 'a>(
     );
     let mut matcher = Matcher::new(MatcherConfig::DEFAULT);
     let mut buffer = Vec::new();
+    let mut typo_scores = HashMap::new();
 
     select_top_candidates(
         candidates,
@@ -233,7 +243,15 @@ fn rank_with_preferences<'a, T: SearchEntry + 'a>(
         cancelled,
         |candidate, lower| {
             let title = candidate.title();
-            let mut best = score_name(&title, lower, &query, &pattern, &mut matcher, &mut buffer);
+            let mut best = score_name(
+                &title,
+                lower,
+                &query,
+                &pattern,
+                &mut matcher,
+                &mut buffer,
+                &mut typo_scores,
+            );
             for alias in candidate.aliases() {
                 // Exact matches are the score ceiling; later aliases cannot improve it.
                 if best == Some(EXACT_SCORE) {
@@ -247,6 +265,7 @@ fn rank_with_preferences<'a, T: SearchEntry + 'a>(
                     &pattern,
                     &mut matcher,
                     &mut buffer,
+                    &mut typo_scores,
                 ));
             }
             best
@@ -353,6 +372,7 @@ fn score_name(
     pattern: &Pattern,
     matcher: &mut Matcher,
     buffer: &mut Vec<char>,
+    typo_scores: &mut HashMap<String, Option<u32>>,
 ) -> Option<u32> {
     // 精确匹配
     if lower == query {
@@ -401,9 +421,58 @@ fn score_name(
                 word
             };
 
+            // Repeated names often contain the same short word. Reuse exact
+            // typo scores within this query instead of allocating DP rows for
+            // the same token on every file.
+            if !typo_scores.is_empty()
+                && let Some(score) = typo_scores.get(target)
+            {
+                return *score;
+            }
+
+            // A single edit can change at most two character counts (a
+            // transposition changes none). This lower bound rejects obvious
+            // misses before strsim allocates its dynamic-programming rows.
+            if char_multiset_distance_exceeds(query, target, tolerance) {
+                return None;
+            }
+
             let distance = strsim::damerau_levenshtein(query, target);
-            (distance <= tolerance).then(|| 10_000 - distance as u32 * 1_000)
+            let score = (distance <= tolerance).then(|| 10_000 - distance as u32 * 1_000);
+            if typo_scores.len() < TYPO_SCORE_CACHE_LIMIT {
+                typo_scores.insert(target.to_owned(), score);
+            }
+            score
         })
+}
+
+fn char_multiset_distance_exceeds(a: &str, b: &str, tolerance: usize) -> bool {
+    let limit = tolerance * 2;
+    let mut difference = 0;
+
+    for (index, character) in a.char_indices() {
+        if a[..index].contains(character) {
+            continue;
+        }
+        let a_count = a.chars().filter(|&ch| ch == character).count();
+        let b_count = b.chars().filter(|&ch| ch == character).count();
+        difference += a_count.abs_diff(b_count);
+        if difference > limit {
+            return true;
+        }
+    }
+
+    for (index, character) in b.char_indices() {
+        if b[..index].contains(character) || a.contains(character) {
+            continue;
+        }
+        difference += b.chars().filter(|&ch| ch == character).count();
+        if difference > limit {
+            return true;
+        }
+    }
+
+    false
 }
 
 #[derive(Default)]
@@ -413,13 +482,46 @@ pub struct FileIndex {
     pub truncated: bool,
 }
 
+enum IndexedPath {
+    Utf8(Box<str>),
+    Other(Box<Path>),
+}
+
 struct FileEntry {
-    path: PathBuf,
-    // Walking Path components for every keystroke costs more than keeping the
-    // short filename. The full identity/parent path is still stored only once.
-    name: String,
-    lower: String,
+    path: IndexedPath,
+    // Keep a byte offset instead of a second filename. Validate UTF-8 once
+    // on insertion, while preserving non-UTF-8 paths for Finder and Open.
+    name_start: usize,
+    lower: Option<Box<str>>,
     kind: Kind,
+}
+
+impl FileEntry {
+    fn new(path: PathBuf, kind: Kind) -> Self {
+        let name = path.file_name().unwrap_or_default();
+        let name_start = path.as_os_str().len() - name.len();
+        let name = name.to_string_lossy();
+        let lower = name.to_lowercase();
+        let lower =
+            (lower != name || matches!(name, Cow::Owned(_))).then(|| lower.into_boxed_str());
+        let path = match path.into_os_string().into_string() {
+            Ok(path) => IndexedPath::Utf8(path.into_boxed_str()),
+            Err(path) => IndexedPath::Other(PathBuf::from(path).into_boxed_path()),
+        };
+        Self {
+            path,
+            name_start,
+            lower,
+            kind,
+        }
+    }
+
+    fn path(&self) -> &Path {
+        match &self.path {
+            IndexedPath::Utf8(path) => Path::new(path.as_ref()),
+            IndexedPath::Other(path) => path,
+        }
+    }
 }
 
 // Ranking reads names/identity from either source. Only the final 100 file hits
@@ -453,25 +555,30 @@ impl SearchEntry for Candidate {
 
 impl SearchEntry for FileEntry {
     fn title(&self) -> Cow<'_, str> {
-        Cow::Borrowed(&self.name)
+        match &self.path {
+            IndexedPath::Utf8(s) => Cow::Borrowed(&s[self.name_start..]),
+            IndexedPath::Other(path) => path.file_name().unwrap_or_default().to_string_lossy(),
+        }
     }
     fn lower_title(&self) -> Cow<'_, str> {
-        Cow::Borrowed(&self.lower)
+        self.lower
+            .as_deref()
+            .map(Cow::Borrowed)
+            .unwrap_or_else(|| self.title())
     }
     fn id(&self) -> Cow<'_, str> {
-        self.path.to_string_lossy()
+        match &self.path {
+            IndexedPath::Utf8(s) => Cow::Borrowed(s),
+            IndexedPath::Other(path) => path.to_string_lossy(),
+        }
     }
     fn candidate(&self) -> Candidate {
+        let path = self.path();
         Candidate {
             id: self.id().into_owned(),
             title: self.title().into_owned(),
-            detail: self
-                .path
-                .parent()
-                .unwrap_or(&self.path)
-                .display()
-                .to_string(),
-            path: self.path.clone(),
+            detail: path.parent().unwrap_or(path).display().to_string(),
+            path: path.to_path_buf(),
             kind: self.kind,
             aliases: Vec::new(),
         }
@@ -498,10 +605,20 @@ impl FileIndex {
     }
 }
 
+// A single walker cannot return the same path twice with follow_links(false).
+// Avoid retaining a second copy of every path during normal, disjoint scans.
+fn overlapping_roots(roots: &[PathBuf]) -> bool {
+    roots.iter().enumerate().any(|(i, root)| {
+        roots[..i]
+            .iter()
+            .any(|other| root.starts_with(other) || other.starts_with(root))
+    })
+}
+
 pub fn file_index(roots: &[PathBuf], cancelled: &AtomicBool) -> FileIndex {
     let mut index = FileIndex::default();
-    let mut seen = std::collections::HashSet::new();
-    for root in roots {
+    let mut seen = overlapping_roots(roots).then(std::collections::HashSet::new);
+    'roots: for root in roots {
         for entry in walker(root) {
             if cancelled.load(Ordering::Relaxed) {
                 return index;
@@ -513,7 +630,11 @@ pub fn file_index(roots: &[PathBuf], cancelled: &AtomicBool) -> FileIndex {
                     continue;
                 }
             };
-            if entry.depth() == 0 || !seen.insert(entry.path().to_path_buf()) {
+            if entry.depth() == 0
+                || seen
+                    .as_mut()
+                    .is_some_and(|set| !set.insert(entry.path().to_path_buf()))
+            {
                 continue;
             }
             let Some(kind) = entry.file_type() else {
@@ -522,23 +643,19 @@ pub fn file_index(roots: &[PathBuf], cancelled: &AtomicBool) -> FileIndex {
             if !kind.is_file() && !kind.is_dir() {
                 continue;
             }
-            let name = entry.file_name().to_string_lossy().into_owned();
-            index.files.push(FileEntry {
-                path: entry.path().to_path_buf(),
-                lower: name.to_lowercase(),
-                name,
-                kind: if kind.is_dir() {
-                    Kind::Folder
-                } else {
-                    Kind::File
-                },
-            });
+            let kind = if kind.is_dir() {
+                Kind::Folder
+            } else {
+                Kind::File
+            };
+            index.files.push(FileEntry::new(entry.into_path(), kind));
             if index.len() >= FILE_LIMIT {
                 index.truncated = true;
-                return index;
+                break 'roots;
             }
         }
     }
+    index.files.shrink_to_fit();
     index
 }
 
@@ -577,7 +694,7 @@ pub fn content_search(
     let mut summary = ContentSummary::default();
     let mut batch = Vec::new();
     let mut count = 0;
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = overlapping_roots(roots).then(std::collections::HashSet::new);
     for root in roots {
         for entry in walker(root) {
             if cancelled.load(Ordering::Relaxed) {
@@ -591,7 +708,9 @@ pub fn content_search(
                 }
             };
             if !entry.file_type().is_some_and(|t| t.is_file())
-                || !seen.insert(entry.path().to_path_buf())
+                || seen
+                    .as_mut()
+                    .is_some_and(|set| !set.insert(entry.path().to_path_buf()))
             {
                 continue;
             }
@@ -669,6 +788,7 @@ fn read_text(path: &Path) -> anyhow::Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use proptest::prelude::*;
 
     fn app(name: &str) -> Candidate {
         Candidate {
@@ -678,6 +798,23 @@ mod tests {
             path: PathBuf::from(name),
             kind: Kind::App,
             aliases: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn compact_entries_keep_case_unicode_and_raw_path_bytes() {
+        use std::os::unix::ffi::OsStringExt;
+        for path in [
+            PathBuf::from("/tmp/项目/Fooİ.TXT"),
+            PathBuf::from("/tmp/项目/hello-world"),
+            PathBuf::from(std::ffi::OsString::from_vec(b"/tmp/x\xffUpper".to_vec())),
+        ] {
+            let entry = FileEntry::new(path.clone(), Kind::File);
+            let title = path.file_name().unwrap().to_string_lossy();
+            assert_eq!(entry.title(), title);
+            assert_eq!(entry.lower_title(), title.to_lowercase());
+            assert_eq!(entry.id(), path.to_string_lossy());
+            assert_eq!(entry.candidate().path, path);
         }
     }
 
@@ -725,6 +862,146 @@ mod tests {
         assert!(rank(&apps, "zzzzzzzzzz", &BTreeMap::new()).is_empty());
         assert!(rank(&apps, "这是一个完全不存在的应用名称", &BTreeMap::new()).is_empty());
         assert_eq!(rank(&apps, "!Safari", &BTreeMap::new())[0].title, "Safari");
+    }
+
+    proptest! {
+        #[test]
+        fn typo_prefilter_never_rejects_a_match_within_tolerance(
+            query_chars in prop::collection::vec(any::<char>(), 4..32),
+            target_chars in prop::collection::vec(any::<char>(), 0..34),
+            tolerance in 1usize..=2,
+        ) {
+            let query: String = query_chars.into_iter().collect();
+            let target: String = target_chars.into_iter().collect();
+            if char_multiset_distance_exceeds(&query, &target, tolerance) {
+                prop_assert!(
+                    strsim::damerau_levenshtein(&query, &target) > tolerance,
+                    "prefilter rejected {query:?} against {target:?} at tolerance {tolerance}"
+                );
+            }
+        }
+
+        #[test]
+        fn typo_scoring_handles_arbitrary_unicode_queries_without_underflow(
+            query_chars in prop::collection::vec(any::<char>(), 4..32),
+        ) {
+            let query: String = query_chars.into_iter().collect();
+            let candidates = [
+                app("Terminal"),
+                app("Safari"),
+                app("微信会议"),
+                app("Report"),
+                app("a"),
+            ];
+            let _ = rank(&candidates, &query, &BTreeMap::new());
+        }
+    }
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(32))]
+
+        #[test]
+        fn bounded_ranking_matches_full_sort(
+            records in prop::collection::vec(
+                (0u8..16, any::<bool>(), 0u8..16, 0u8..16),
+                RANK_BATCH..RANK_BATCH + 2048,
+            ),
+        ) {
+            let candidates: Vec<_> = records
+                .iter()
+                .enumerate()
+                .map(|(index, (name, _, _, _))| Candidate {
+                    id: format!("app:{index:05}"),
+                    title: format!("tool-{name:02}"),
+                    detail: String::new(),
+                    path: PathBuf::new(),
+                    kind: Kind::App,
+                    aliases: Vec::new(),
+                })
+                .collect();
+            let usage: BTreeMap<_, _> = records
+                .iter()
+                .enumerate()
+                .map(|(index, (_, _, count, last_opened))| {
+                    (
+                        format!("app:{index:05}"),
+                        Usage {
+                            count: u64::from(*count),
+                            last_opened: u64::from(*last_opened),
+                        },
+                    )
+                })
+                .collect();
+            let favorites: BTreeSet<_> = records
+                .iter()
+                .enumerate()
+                .filter(|(_, (_, favorite, _, _))| *favorite)
+                .map(|(index, _)| format!("app:{index:05}"))
+                .collect();
+
+            let mut expected: Vec<_> = candidates.iter().collect();
+            expected.sort_unstable_by(|a, b| {
+                favorites
+                    .contains(&b.id)
+                    .cmp(&favorites.contains(&a.id))
+                    .then_with(|| usage[&b.id].count.cmp(&usage[&a.id].count))
+                    .then_with(|| usage[&b.id].last_opened.cmp(&usage[&a.id].last_opened))
+                    .then_with(|| a.title.cmp(&b.title))
+                    .then_with(|| a.id.cmp(&b.id))
+            });
+            expected.truncate(RESULT_LIMIT);
+
+            let actual = rank_apps(&candidates, "", &usage, &favorites);
+            prop_assert_eq!(
+                actual.iter().map(|candidate| candidate.id.as_str()).collect::<Vec<_>>(),
+                expected.iter().map(|candidate| candidate.id.as_str()).collect::<Vec<_>>(),
+            );
+        }
+    }
+
+    #[test]
+    fn typo_score_cache_reuses_repeated_file_words() {
+        let query = "rpeort";
+        let pattern = Pattern::new(
+            query,
+            CaseMatching::Ignore,
+            Normalization::Smart,
+            AtomKind::Fuzzy,
+        );
+        let mut matcher = Matcher::new(MatcherConfig::DEFAULT);
+        let mut buffer = Vec::new();
+        let mut cache = HashMap::new();
+        let first = score_name(
+            "report-001-annual-summary.md",
+            "report-001-annual-summary.md",
+            query,
+            &pattern,
+            &mut matcher,
+            &mut buffer,
+            &mut cache,
+        );
+        let uncached = score_name(
+            "report-002-annual-summary.md",
+            "report-002-annual-summary.md",
+            query,
+            &pattern,
+            &mut matcher,
+            &mut buffer,
+            &mut HashMap::new(),
+        );
+        let cached = score_name(
+            "report-002-annual-summary.md",
+            "report-002-annual-summary.md",
+            query,
+            &pattern,
+            &mut matcher,
+            &mut buffer,
+            &mut cache,
+        );
+
+        assert_eq!(first, Some(9_000));
+        assert_eq!(cached, uncached);
+        assert_eq!(cache.get("report"), Some(&Some(9_000)));
     }
 
     #[test]

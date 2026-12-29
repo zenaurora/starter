@@ -76,7 +76,7 @@ impl Launcher {
         } else if self.query.mode == Mode::Monitor {
             self.searching = false;
             self.results.clear();
-            self.status = "每秒更新 · CPU 按整机计 · 应用内存为驻留量，含共享页".into();
+            self.status = "每秒更新 · 输入名称或 PID 筛选 · CPU 按整机计 · 应用内存含共享页".into();
             self.sync_monitor_selection();
         } else if self.query.mode == Mode::Uninstall {
             self.searching = false;
@@ -97,19 +97,41 @@ impl Launcher {
             self.results.clear();
             self.searching = true;
             self.status = "搜索中…".into();
-            let _ = self.worker.try_send(worker::Command::Search {
-                generation: self.generation,
-                query: self.query.clone(),
-                roots: self.config.search_roots.clone(),
-                cancelled: self.cancelled.clone(),
-            });
+            if self.query.mode == Mode::Files {
+                // Replacing this task cancels the prior timer. The worker
+                // serializes reclamation with any still-running file search.
+                let worker = self.worker.clone();
+                let timer = cx.background_executor().timer(Duration::from_secs(300));
+                self.file_cache_timer = Some(cx.background_executor().spawn(async move {
+                    timer.await;
+                    let _ = worker.send(worker::Command::ReleaseFileIndex).await;
+                }));
+            }
+            if self
+                .worker
+                .try_send(worker::Command::Search {
+                    generation: self.generation,
+                    query: self.query.clone(),
+                    roots: self.config.search_roots.clone(),
+                    cancelled: self.cancelled.clone(),
+                })
+                .is_err()
+            {
+                self.searching = false;
+                self.status = "搜索暂时繁忙，请稍后重试".into();
+            }
         }
         cx.notify();
     }
 
     pub(super) fn select_mode(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
+        let value = if matches!(mode, Mode::Files | Mode::Content) && self.query.has_scope() {
+            format!("{}{}", mode.prefix(), self.query.text)
+        } else {
+            mode.prefix().into()
+        };
         self.input.update(cx, |input, cx| {
-            input.set_value(mode.prefix(), window, cx);
+            input.set_value(value, window, cx);
             input.focus(window, cx);
         });
         self.search(cx);

@@ -11,7 +11,11 @@ use std::{
 use sysinfo::{DiskRefreshKind, Disks, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
 mod actions;
+mod hardware;
+mod metrics;
 pub use actions::{Action, perform};
+pub use hardware::{Battery, Gpu};
+pub use metrics::{Metrics, Rate};
 
 pub const SAMPLE_INTERVAL: Duration = Duration::from_secs(1);
 
@@ -23,6 +27,7 @@ pub struct Snapshot {
     pub memory_total: u64,
     pub disk_used: u64,
     pub disk_total: u64,
+    pub metrics: Metrics,
     pub processes: Vec<ProcessUsage>,
 }
 
@@ -56,11 +61,16 @@ pub enum Sort {
 impl Snapshot {
     pub fn ranked(&self, query: &str, sort: Sort) -> Vec<usize> {
         let query = query.trim().to_lowercase();
+        let pid = query.parse::<u32>().ok();
         let mut rows: Vec<_> = self
             .processes
             .iter()
             .enumerate()
-            .filter(|(_, row)| query.is_empty() || row.name.to_lowercase().contains(&query))
+            .filter(|(_, row)| {
+                query.is_empty()
+                    || row.name.to_lowercase().contains(&query)
+                    || pid.is_some_and(|pid| row.members.iter().any(|p| p.pid == pid))
+            })
             .map(|(index, _)| index)
             .collect();
         rows.sort_unstable_by(|&a, &b| {
@@ -85,48 +95,43 @@ impl Snapshot {
 /// Disabling blocks the worker without polling. Dropping the command sender
 /// shuts it down. CPU is warmed again after each idle period.
 pub fn start() -> (Sender<bool>, Receiver<Snapshot>) {
-    let (commands, receiver) = mpsc::channel();
+    let (commands, receiver) = mpsc::channel::<bool>();
     let (events, snapshots) = async_channel::bounded(2);
     thread::Builder::new()
         .name("starter-monitor".into())
         .spawn(move || {
-            let mut system =
-                System::new().expect("system monitoring is supported on this platform");
-            let mut disks = Disks::new().expect("disk monitoring is supported on this platform");
-            let mut enabled = false;
-            let mut disk_sample = Instant::now();
-            loop {
+            // Hold neither the process table nor I/O baselines while idle.
+            while let Ok(enabled) = receiver.recv() {
                 if !enabled {
-                    match receiver.recv() {
-                        Ok(true) => {
-                            enabled = true;
-                            refresh(&mut system);
+                    continue;
+                }
+                let mut system =
+                    System::new().expect("system monitoring is supported on this platform");
+                let mut disks =
+                    Disks::new().expect("disk monitoring is supported on this platform");
+                refresh(&mut system);
+                disks.refresh_specifics(true, DiskRefreshKind::nothing().with_storage());
+                let mut disk_sample = Instant::now();
+                let mut counters = metrics::Counters::new();
+                loop {
+                    match receiver.recv_timeout(SAMPLE_INTERVAL) {
+                        Ok(true) => continue,
+                        Ok(false) => break,
+                        Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                        Err(mpsc::RecvTimeoutError::Timeout) => {}
+                    }
+                    let sample = objc2::rc::autoreleasepool(|_| {
+                        refresh(&mut system);
+                        if disk_sample.elapsed() >= Duration::from_secs(15) {
                             disks
                                 .refresh_specifics(true, DiskRefreshKind::nothing().with_storage());
                             disk_sample = Instant::now();
                         }
-                        Ok(false) => continue,
-                        Err(_) => break,
+                        snapshot(&system, &disks, counters.read(&system))
+                    });
+                    if let Err(async_channel::TrySendError::Closed(_)) = events.try_send(sample) {
+                        return;
                     }
-                }
-                match receiver.recv_timeout(SAMPLE_INTERVAL) {
-                    Ok(true) => continue,
-                    Ok(false) => {
-                        enabled = false;
-                        continue;
-                    }
-                    Err(mpsc::RecvTimeoutError::Disconnected) => break,
-                    Err(mpsc::RecvTimeoutError::Timeout) => {}
-                }
-                refresh(&mut system);
-                if disk_sample.elapsed() >= Duration::from_secs(15) {
-                    disks.refresh_specifics(true, DiskRefreshKind::nothing().with_storage());
-                    disk_sample = Instant::now();
-                }
-                let snapshot = snapshot(&system, &disks);
-                match events.try_send(snapshot) {
-                    Ok(()) | Err(async_channel::TrySendError::Full(_)) => {}
-                    Err(async_channel::TrySendError::Closed(_)) => break,
                 }
             }
         })
@@ -147,7 +152,7 @@ fn refresh(system: &mut System) {
     );
 }
 
-fn snapshot(system: &System, disks: &Disks) -> Snapshot {
+fn snapshot(system: &System, disks: &Disks, metrics: Metrics) -> Snapshot {
     let cores = system.cpus().len().max(1) as f32;
     let rows = system.processes().values().map(|process| {
         let bundle = process.exe().and_then(app_bundle);
@@ -191,6 +196,7 @@ fn snapshot(system: &System, disks: &Disks) -> Snapshot {
         memory_total: system.total_memory(),
         disk_used,
         disk_total,
+        metrics,
         processes: aggregate(rows),
     }
 }
@@ -257,6 +263,7 @@ mod tests {
             memory_total: 2000,
             disk_used: 1000,
             disk_total: 4000,
+            metrics: Metrics::default(),
             processes: (0..20)
                 .map(|i| ProcessUsage {
                     id: format!("app:{i}"),
@@ -302,6 +309,8 @@ mod tests {
             );
             thread::sleep(Duration::from_millis(20));
         };
+        assert!(!sample.metrics.cpu_cores.is_empty());
+        assert!(sample.metrics.process_count >= sample.processes.len());
         assert!(sample.memory_total > 0);
         assert!(sample.memory_used <= sample.memory_total);
         assert!((0.0..=100.0).contains(&sample.cpu_percent));

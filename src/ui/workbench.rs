@@ -1,15 +1,12 @@
 use super::ActiveView;
-use gpui_kit::{
-    assets::IconName,
-    base::Disableable,
-    component::{
-        ActiveTheme, Icon, Sizable,
-        button::{Button, ButtonVariants},
-        input::{Input, InputEvent, InputState, Textarea, TextareaState},
-        menu::{PopupMenu, PopupMenuItem},
-    },
-    prelude::FluentBuilder,
-    *,
+use gpui::{prelude::FluentBuilder, *};
+use gpui_kit::assets::IconName;
+use gpui_kit::base::{Disableable, TestSupportExt};
+use gpui_kit::component::{
+    ActiveTheme, Icon, Sizable,
+    button::{Button, ButtonVariants},
+    input::{Input, InputEvent, InputState, Textarea, TextareaState},
+    menu::{PopupMenu, PopupMenuItem},
 };
 use starter::{
     monitor,
@@ -1811,7 +1808,8 @@ impl super::Launcher {
 mod tests {
     use super::*;
     use core::prelude::v1::test;
-    use gpui_kit::{base::Root, test::TestWindowExt};
+    use gpui_kit::base::Root;
+    use gpui_kit::test::TestWindowExt;
     fn entry(id: u64, kind: Kind) -> Entry {
         Entry {
             id,
@@ -1829,49 +1827,33 @@ mod tests {
         }
     }
     fn fixture(cx: &mut TestAppContext) -> (WindowHandle<Root>, Entity<Workbench>) {
-        cx.update(gpui_kit::init);
         let dir = tempfile::tempdir().unwrap();
-        let (handle, panel) = cx
-            .update(|cx| {
-                gpui_kit::open_window(
-                    WindowOptions {
-                        window_bounds: Some(WindowBounds::Windowed(Bounds {
-                            origin: Point::default(),
-                            size: size(px(720.), px(560.)),
-                        })),
-                        ..Default::default()
-                    },
+        crate::ui_test::window(cx, size(px(720.), px(560.)), |window, cx| {
+            cx.new(|cx| {
+                let config = starter::config::Config::default();
+                crate::appearance::apply(config.theme, &config, window, cx);
+                let mut panel = Workbench::new(
+                    dir.path().join("organizer.json"),
+                    Section::Saved,
+                    window,
                     cx,
-                    |window, cx| {
-                        cx.new(|cx| {
-                            let config = starter::config::Config::default();
-                            crate::appearance::apply(config.theme, &config, window, cx);
-                            let mut panel = Workbench::new(
-                                dir.path().join("organizer.json"),
-                                Section::Saved,
-                                window,
-                                cx,
-                            );
-                            // A real storage thread can wake GPUI's test scheduler from
-                            // outside its deterministic executor, even before teardown.
-                            assert!(panel.worker.is_none());
-                            assert!(panel._worker_task.is_none());
-                            assert!(panel.loaded);
-                            let mut data = Data::default();
-                            data.entries = (1..40).map(|id| entry(id, Kind::Text)).collect();
-                            data.entries[38].title = "很长的发票抬头与账号名称".repeat(12);
-                            data.entries[38].body = "保留换行的文本\n".repeat(1000);
-                            data.entries[0] = entry(1, Kind::Paper);
-                            data.entries[1] = entry(2, Kind::Link);
-                            panel.data = Arc::new(data);
-                            panel.rebuild(cx);
-                            panel
-                        })
-                    },
-                )
+                );
+                // A real storage thread can wake GPUI's test scheduler from
+                // outside its deterministic executor, even before teardown.
+                assert!(panel.worker.is_none());
+                assert!(panel._worker_task.is_none());
+                assert!(panel.loaded);
+                let mut data = Data::default();
+                data.entries = (1..40).map(|id| entry(id, Kind::Text)).collect();
+                data.entries[38].title = "很长的发票抬头与账号名称".repeat(12);
+                data.entries[38].body = "保留换行的文本\n".repeat(1000);
+                data.entries[0] = entry(1, Kind::Paper);
+                data.entries[1] = entry(2, Kind::Link);
+                panel.data = Arc::new(data);
+                panel.rebuild(cx);
+                panel
             })
-            .unwrap();
-        (handle.downcast().unwrap(), panel)
+        })
     }
     #[test]
     fn command_shortcuts_require_a_boundary_and_preserve_the_query() {
@@ -1881,7 +1863,7 @@ mod tests {
         assert_eq!(shortcut("/todo-list"), None);
         assert_eq!(shortcut("https://example.org/ports"), None);
     }
-    #[gpui_kit::test]
+    #[gpui::test]
     fn inline_saved_input_keeps_enter_for_newlines_and_submits_once(cx: &mut TestAppContext) {
         let (handle, panel) = fixture(cx);
         let (tx, rx) = std::sync::mpsc::channel();
@@ -1955,7 +1937,7 @@ mod tests {
         .unwrap();
     }
 
-    #[gpui_kit::test]
+    #[gpui::test]
     fn clipboard_save_skips_the_editor_and_preserves_the_inline_draft(cx: &mut TestAppContext) {
         let (handle, panel) = fixture(cx);
         let (tx, rx) = std::sync::mpsc::channel();
@@ -2000,7 +1982,7 @@ mod tests {
         .unwrap();
     }
 
-    #[gpui_kit::test]
+    #[gpui::test]
     fn long_content_keeps_list_detail_and_footer_inside_the_window(cx: &mut TestAppContext) {
         let (handle, panel) = fixture(cx);
         cx.update_window(handle.into(), |_, window, cx| {
@@ -2042,7 +2024,7 @@ mod tests {
         })
         .unwrap();
     }
-    #[gpui_kit::test]
+    #[gpui::test]
     fn chinese_composition_in_saved_input_does_not_submit(cx: &mut TestAppContext) {
         let (handle, panel) = fixture(cx);
         let (tx, rx) = std::sync::mpsc::channel();
@@ -2063,7 +2045,7 @@ mod tests {
         cx.read(|cx| assert!(!panel.read(cx).pending));
     }
 
-    #[gpui_kit::test]
+    #[gpui::test]
     fn editor_keeps_focus_and_requires_explicit_discard(cx: &mut TestAppContext) {
         let (handle, panel) = fixture(cx);
         cx.update_window(handle.into(), |_, window, cx| {
@@ -2089,7 +2071,7 @@ mod tests {
         })
         .unwrap();
     }
-    #[gpui_kit::test]
+    #[gpui::test]
     fn todo_enter_submits_once_and_completion_can_be_undone(cx: &mut TestAppContext) {
         let (handle, panel) = fixture(cx);
         let (tx, rx) = std::sync::mpsc::channel();
@@ -2152,7 +2134,7 @@ mod tests {
         })
         .unwrap();
     }
-    #[gpui_kit::test]
+    #[gpui::test]
     fn composing_chinese_does_not_submit_and_failed_save_preserves_the_draft(
         cx: &mut TestAppContext,
     ) {
@@ -2208,7 +2190,7 @@ mod tests {
         })
         .unwrap();
     }
-    #[gpui_kit::test]
+    #[gpui::test]
     fn port_filters_are_exact_and_unknown_identity_has_no_kill_action(cx: &mut TestAppContext) {
         let (handle, panel) = fixture(cx);
         cx.update_window(handle.into(), |_, window, cx| {

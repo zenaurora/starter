@@ -22,6 +22,8 @@ pub enum Command {
     /// Re-scan applications *and* drop the cached file index so the next `/f`
     /// search rebuilds it. Reserved for the explicit tray-menu refresh.
     Refresh { generation: u64 },
+    /// Reclaim the index after an extended break without scanning apps.
+    ReleaseFileIndex,
     Search {
         generation: u64,
         query: Query,
@@ -58,9 +60,12 @@ pub fn start() -> (Sender<Command>, Receiver<Event>) {
             let mut index = FileIndex::default();
             while let Ok(command) = commands.recv_blocking() {
                 match command {
+                    Command::ReleaseFileIndex => {
+                        cached_roots = None;
+                        index = FileIndex::default();
+                    }
                     command @ (Command::Apps { generation } | Command::Refresh { generation }) => {
-                        // Rebuilding the index costs far more than re-scanning the
-                        // application folders, so only an explicit refresh drops it.
+                        // Routine application scans must leave hot file searches alone.
                         if matches!(command, Command::Refresh { .. }) {
                             cached_roots = None;
                             index = FileIndex::default();
@@ -97,18 +102,19 @@ pub fn start() -> (Sender<Command>, Receiver<Event>) {
                         if cancelled.load(Ordering::Relaxed) {
                             continue;
                         }
-                        let roots: Vec<_> =
-                            roots.iter().map(|root| config::expand_home(root)).collect();
-                        if roots.is_empty() {
-                            let _ = events.send_blocking(Event::Done {
-                                generation,
-                                status: "请在配置文件中设置 search_roots，然后重新加载配置".into(),
-                            });
-                            continue;
-                        }
+                        let (roots, term) = match search_targets(&query, &roots) {
+                            Ok(targets) => targets,
+                            Err(status) => {
+                                let _ = events.send_blocking(Event::Done { generation, status });
+                                continue;
+                            }
+                        };
                         match query.mode {
                             Mode::Files => {
                                 if cached_roots.as_ref() != Some(&roots) {
+                                    // Drop the previous path set before constructing another large index.
+                                    cached_roots = None;
+                                    index = FileIndex::default();
                                     let next = search::file_index(&roots, &cancelled);
                                     if cancelled.load(Ordering::Relaxed) {
                                         continue;
@@ -116,7 +122,7 @@ pub fn start() -> (Sender<Command>, Receiver<Event>) {
                                     index = next;
                                     cached_roots = Some(roots);
                                 }
-                                let Some(candidates) = index.search(&query.text, &cancelled) else {
+                                let Some(candidates) = index.search(term, &cancelled) else {
                                     continue;
                                 };
                                 if cancelled.load(Ordering::Relaxed) {
@@ -153,7 +159,7 @@ pub fn start() -> (Sender<Command>, Receiver<Event>) {
                                 }
                             }
                             Mode::Content => {
-                                if query.text.is_empty() {
+                                if term.is_empty() {
                                     let _ = events.send_blocking(Event::Done {
                                         generation,
                                         status:
@@ -164,7 +170,7 @@ pub fn start() -> (Sender<Command>, Receiver<Event>) {
                                 }
                                 let result = search::content_search(
                                     &roots,
-                                    &query.text,
+                                    term,
                                     &cancelled,
                                     |candidates| {
                                         events
@@ -218,9 +224,80 @@ pub fn start() -> (Sender<Command>, Receiver<Event>) {
     (sender, receiver)
 }
 
+fn search_targets<'a>(
+    query: &'a Query,
+    configured: &[PathBuf],
+) -> Result<(Vec<PathBuf>, &'a str), String> {
+    if let Some(scope) = query.scope()? {
+        if scope.term.is_empty() {
+            return Err("在临时目录后输入空格和关键词".into());
+        }
+        // Validate off the UI thread. A bad override must never broaden the search.
+        std::fs::read_dir(&scope.root)
+            .map_err(|error| format!("无法搜索 {} · {error}", scope.root.display()))?;
+        return Ok((vec![scope.root], scope.term));
+    }
+    if configured.is_empty() {
+        return Err("请设置搜索目录，或用 /path 临时指定目录".into());
+    }
+    Ok((
+        configured
+            .iter()
+            .map(|root| config::expand_home(root))
+            .collect(),
+        &query.text,
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scoped_queries_override_roots_for_one_search_and_never_fall_back_on_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let other = dir.path().join("other search");
+        std::fs::create_dir(&other).unwrap();
+        std::fs::write(other.join("needle.txt"), "needle").unwrap();
+        let configured = vec![dir.path().join("normal")];
+        std::fs::create_dir(&configured[0]).unwrap();
+        std::fs::write(configured[0].join("needle.txt"), "needle").unwrap();
+        let (worker, events) = start();
+        for (generation, mode) in ["/f", "/c", "/f", "/c"].into_iter().enumerate() {
+            let scoped = generation < 2;
+            let query = if scoped {
+                format!("{mode} /path \"{}\" needle", other.display())
+            } else {
+                format!("{mode} needle")
+            };
+            worker
+                .send_blocking(Command::Search {
+                    generation: generation as u64,
+                    query: Query::parse(&query),
+                    roots: configured.clone(),
+                    cancelled: Arc::default(),
+                })
+                .unwrap();
+            let mut hits = vec![];
+            while let Event::Results { candidates, .. } = events.recv_blocking().unwrap() {
+                hits.extend(candidates);
+            }
+            assert_eq!(hits.len(), 1);
+            assert_eq!(
+                hits[0].path,
+                if scoped { &other } else { &configured[0] }.join("needle.txt")
+            );
+        }
+        for q in [
+            "/f /path /",
+            "/c /path \"\"",
+            "/path /definitely-not-a-starter-folder xyz",
+        ] {
+            assert!(search_targets(&Query::parse(q), &configured).is_err());
+        }
+        let query = Query::parse(&format!("/path \"{}\" needle", other.display()));
+        assert_eq!(search_targets(&query, &[]).unwrap().0, [other]);
+    }
 
     fn search_files(
         sender: &Sender<Command>,
@@ -278,9 +355,12 @@ mod tests {
             .send_blocking(Command::Refresh { generation: 2 })
             .unwrap();
         assert_eq!(search_files(&sender, &events, root.path(), 3).len(), 2);
+        std::fs::write(root.path().join("third.txt"), "").unwrap();
+        sender.send_blocking(Command::ReleaseFileIndex).unwrap();
+        assert_eq!(search_files(&sender, &events, root.path(), 4).len(), 3);
         let other = tempfile::tempdir().unwrap();
         std::fs::write(other.path().join("gamma.txt"), "").unwrap();
-        let changed = search_files(&sender, &events, other.path(), 4);
+        let changed = search_files(&sender, &events, other.path(), 5);
         assert_eq!(changed.len(), 1);
         assert_eq!(changed[0].title, "gamma.txt");
     }

@@ -1,6 +1,6 @@
 use crate::appearance::{self, Palette};
+use gpui::*;
 use gpui_kit::component::ActiveTheme;
-use gpui_kit::*;
 use starter::{
     config::ThemeName,
     task_terminal::{Event, Session, Size},
@@ -731,7 +731,7 @@ mod tests {
     use super::*;
     use core::prelude::v1::test;
 
-    #[gpui_kit::test]
+    #[gpui::test]
     fn platform_text_ime_and_special_keys_reach_the_pty_without_local_echo(
         cx: &mut TestAppContext,
     ) {
@@ -761,19 +761,15 @@ mod tests {
             }
         }
         assert!(ready);
-        cx.update(gpui_kit::init);
-        let (handle, terminal) = cx.update(|cx| {
-            gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                cx.new(|cx| {
-                    let mut terminal = TerminalView::new(ThemeName::Catppuccin, cx);
-                    terminal.attach(session, cx);
-                    terminal.focus(window, cx);
-                    terminal
-                })
+        let (handle, terminal) = crate::ui_test::window(cx, DEFAULT_WINDOW_SIZE, |window, cx| {
+            cx.new(|cx| {
+                let mut terminal = TerminalView::new(ThemeName::Catppuccin, cx);
+                terminal.attach(session, cx);
+                terminal.focus(window, cx);
+                terminal
             })
-            .unwrap()
         });
-        cx.update_window(handle, |_, window, cx| {
+        cx.update_window(handle.into(), |_, window, cx| {
             window.draw(cx).clear(cx);
             window.press("a", cx);
             terminal.update(cx, |terminal, cx| {

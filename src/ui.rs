@@ -1,12 +1,15 @@
+mod clipboard_panel;
 mod error_dialog;
 mod launcher_commands;
 mod monitor_panel;
 mod reminder_panel;
+mod search_scope;
 mod software_panel;
 mod task_terminal;
 #[cfg(test)]
 mod tests;
 mod uninstall_task;
+mod wallpapers;
 mod workbench;
 
 use crate::{
@@ -17,14 +20,15 @@ use crate::{
     worker,
 };
 use error_dialog::ErrorDialog;
+use gpui::prelude::FluentBuilder;
+use gpui::*;
+use gpui_kit::TestSupportExt;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     ActiveTheme, Icon, Sizable,
     button::{Button, ButtonVariants},
     input::{Input, InputEvent, InputState},
 };
-use gpui_kit::prelude::FluentBuilder;
-use gpui_kit::*;
 use starter::{
     catalog::Catalog,
     clipboard,
@@ -86,6 +90,7 @@ pub struct Launcher {
     home_display: String,
     config: Config,
     config_path: PathBuf,
+    wallpaper_timer: Option<Task<()>>,
     // 持有托盘、全局快捷键管理器等系统资源，不是终端或命令行 shell。
     // Some 表示系统外壳已建立；None 时 hide() 会直接返回，避免窗口隐藏后难以再次呼出。
     // Some 不保证每个快捷键都注册成功，具体绑定仍可能有单独的警告。
@@ -93,7 +98,7 @@ pub struct Launcher {
     history: History,
     clipboard_entries: Vec<clipboard::Entry>,
     clipboard_root: PathBuf,
-    clipboard_preview: Option<PathBuf>,
+    clipboard_preview: clipboard_panel::PreviewState,
     clipboard_worker: async_channel::Sender<clipboard::Command>,
     clipboard_restore_pending: bool,
     clipboard_hide_after_restore: bool,
@@ -113,6 +118,7 @@ pub struct Launcher {
     reminder_pending: bool,
     reminder_feedback: Option<String>,
     notification_warning: Option<String>,
+    dashboard: monitor_panel::Dashboard,
     monitor_snapshot: Option<Arc<monitor::Snapshot>>,
     // Derived from the snapshot, query, and sort; reused across render passes.
     monitor_ranked: Arc<[usize]>,
@@ -144,6 +150,8 @@ pub struct Launcher {
     // 递增不会立刻终止旧任务；旧任务仍会醒来，但比较不通过就不会操作窗口。
     activation_generation: u64,
     searching: bool,
+    choosing_scope: bool,
+    file_cache_timer: Option<Task<()>>,
     update_status: UpdateStatus,
     update_release: Option<(String, Vec<updates::Asset>)>,
     update_cancelled: Arc<AtomicBool>,
@@ -179,7 +187,7 @@ impl Launcher {
             History::empty(history_path)
         });
         let input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("搜索应用或功能；输入 / 查看全部命令")
+            InputState::new(window, cx).placeholder("搜索应用、文件或命令，输入 / 查看全部")
         });
         input.update(cx, |state, cx| state.focus(window, cx));
         let input_focus = input.focus_handle(cx);
@@ -243,8 +251,11 @@ impl Launcher {
                 while let Ok(snapshot) = monitor_events.recv().await {
                     if this
                         .update_in(cx, |this, _, cx| {
-                            this.receive_monitor_snapshot(snapshot);
-                            if this.visible && this.query.mode == Mode::Monitor {
+                            if this.monitor_sampling
+                                && this.visible
+                                && this.query.mode == Mode::Monitor
+                            {
+                                this.receive_monitor_snapshot(snapshot);
                                 cx.notify();
                             }
                         })
@@ -258,8 +269,11 @@ impl Launcher {
             cx.spawn_in(window, async move |this, cx| {
                 while let Ok(icon) = icon_events.recv().await {
                     if this
-                        .update_in(cx, |this, _, cx| {
+                        .update_in(cx, |this, window, cx| {
                             this.icons.insert(icon);
+                            for image in this.icons.trim(this.visible) {
+                                cx.drop_image(image, Some(window));
+                            }
                             if let Some(panel) = &this.software_panel {
                                 panel.update(cx, |_, cx| cx.notify());
                             }
@@ -386,11 +400,12 @@ impl Launcher {
             home_display,
             config,
             config_path,
+            wallpaper_timer: None,
             shell,
             history,
             clipboard_entries: Vec::new(),
             clipboard_root,
-            clipboard_preview: None,
+            clipboard_preview: Default::default(),
             clipboard_worker,
             clipboard_restore_pending: false,
             clipboard_hide_after_restore: false,
@@ -410,6 +425,7 @@ impl Launcher {
             reminder_pending: false,
             reminder_feedback: None,
             notification_warning: None,
+            dashboard: Default::default(),
             monitor_snapshot: None,
             monitor_ranked: Arc::from([]),
             monitor_worker: Some(monitor_worker),
@@ -433,6 +449,8 @@ impl Launcher {
             visible: true,
             activation_generation: 0,
             searching: false,
+            choosing_scope: false,
+            file_cache_timer: None,
             update_status: update_report.unwrap_or_default(),
             update_release: None,
             update_cancelled: Arc::new(AtomicBool::new(false)),
@@ -441,6 +459,7 @@ impl Launcher {
         };
         this.refresh_apps();
         this.search(cx);
+        this.schedule_wallpaper(window, cx);
         if this.config.auto_check_updates {
             this.check_updates(window, cx);
         }
@@ -473,8 +492,6 @@ impl Launcher {
     pub(super) fn return_to_launcher_view(&mut self) {
         self.active_view = if self.error_dialog.is_some() {
             ActiveView::ErrorDialog
-        } else if self.clipboard_preview.is_some() {
-            ActiveView::ClipboardPreview
         } else {
             ActiveView::Launcher
         };
@@ -581,6 +598,7 @@ impl Launcher {
             && self.active_view == ActiveView::Launcher
             && self.visible
             && shell_ready
+            && !self.choosing_scope
             && self.monitor_actions.is_none()
             && !self.power_busy
     }
@@ -789,9 +807,13 @@ impl Launcher {
                 self.clipboard_error = None;
                 if self.query.mode == Mode::Clipboard {
                     self.clipboard_results();
-                    self.selected = selected
-                        .and_then(|id| self.results.iter().position(|c| c.id == id))
-                        .unwrap_or(0);
+                    let retained =
+                        selected.and_then(|id| self.results.iter().position(|c| c.id == id));
+                    if retained.is_none() && self.active_view == ActiveView::ClipboardPreview {
+                        self.close_preview(window, cx);
+                    }
+                    self.selected = retained
+                        .unwrap_or_else(|| self.selected.min(self.results.len().saturating_sub(1)));
                     self.scroll
                         .scroll_to_item(self.selected, ScrollStrategy::Nearest);
                 }
@@ -1018,6 +1040,14 @@ impl Launcher {
                 }));
             }
             ShellEvent::OpenSettings => self.open_settings(window, cx),
+            ShellEvent::NextWallpaper => {
+                self.step_wallpaper(
+                    starter::wallpaper::Step::Next,
+                    wallpapers::Trigger::Tray,
+                    window,
+                    cx,
+                );
+            }
             ShellEvent::OpenConfig => {
                 if let Err(problem) = platform::open_target(&self.config_path) {
                     self.status = format!("配置文件打开失败：{problem:#}");
@@ -1032,6 +1062,7 @@ impl Launcher {
                     Ok(config) => {
                         appearance::apply(config.theme, &config, window, cx);
                         self.config = config;
+                        self.schedule_wallpaper(window, cx);
                         if let Some(task) = &self.uninstall_task {
                             task.update(cx, |task, cx| task.set_theme(self.config.theme, cx));
                         }
@@ -1124,8 +1155,6 @@ impl Launcher {
         self.reminder_subscription = None;
         self.active_view = if self.error_dialog.is_some() {
             ActiveView::ErrorDialog
-        } else if self.clipboard_preview.is_some() {
-            ActiveView::ClipboardPreview
         } else {
             ActiveView::Launcher
         };
@@ -1165,6 +1194,13 @@ impl Launcher {
             self.close_settings(window, cx);
         }
         self.visible = false;
+        if self.active_view == ActiveView::ClipboardPreview {
+            self.return_to_launcher_view();
+        }
+        self.release_preview(window, cx);
+        for image in self.icons.trim(false) {
+            cx.drop_image(image, Some(window));
+        }
         self.set_monitor_sampling(false);
         self.activation_generation = self.activation_generation.wrapping_add(1);
         self.cancelled.store(true, Ordering::Relaxed);
@@ -1241,6 +1277,10 @@ impl Launcher {
                 BuiltinAction::Reminders => self.open_reminders("", window, cx),
                 BuiltinAction::Search(mode) => self.select_mode(mode, window, cx),
                 BuiltinAction::Preferences => self.open_settings(window, cx),
+                BuiltinAction::Wallpapers => self.open_wallpapers(window, cx),
+                BuiltinAction::ChangeWallpaper(step) => {
+                    self.step_wallpaper(step, wallpapers::Trigger::Launcher, window, cx)
+                }
                 BuiltinAction::Monitor => self.open_monitor(window, cx),
                 BuiltinAction::SoftwareUpdates => self.open_software_updates(window, cx),
                 BuiltinAction::SoftwareUpdatesAll => self.open_software_updates_all(window, cx),
@@ -1390,13 +1430,7 @@ impl Launcher {
             return;
         }
         if self.active_view == ActiveView::ClipboardPreview {
-            if event.keystroke.key == "escape" {
-                self.clipboard_preview = None;
-                self.return_to_launcher_view();
-                self.input.update(cx, |input, cx| input.focus(window, cx));
-                cx.notify();
-            }
-            cx.stop_propagation();
+            self.preview_key(event, window, cx);
             return;
         }
         if self.monitor_actions.is_some() {
@@ -1447,6 +1481,21 @@ impl Launcher {
             input.marked_text_range(window, cx).is_some()
         });
         if composing {
+            return;
+        }
+        if self.query.mode == Mode::Clipboard
+            && !self.results.is_empty()
+            && !event.is_held
+            && ((event.keystroke.key == "y" && modifiers.platform)
+                || (event.keystroke.key == "space"
+                    && self.query.text.is_empty()
+                    && self.input.read(cx).value().ends_with(' ')
+                    && !modifiers.platform
+                    && !modifiers.alt
+                    && !modifiers.control))
+        {
+            self.expand_preview(window, cx);
+            cx.stop_propagation();
             return;
         }
         if self.query.mode == Mode::Monitor && self.monitor_key_down(event, window, cx) {
@@ -1512,9 +1561,21 @@ impl Launcher {
         }
         self.settings_return_view = Some(self.active_view);
         self.active_view = ActiveView::Settings;
-        let settings =
-            cx.new(|cx| Settings::new(&self.config, self.catalog.apps.clone(), window, cx));
-        settings.update(cx, |settings, _| {
+        let settings = cx.new(|cx| {
+            Settings::new(
+                &self.config,
+                self.catalog.apps.clone(),
+                self.config_path.with_file_name("wallpapers"),
+                window,
+                cx,
+            )
+        });
+        settings.update(cx, |settings, cx| {
+            if self.settings_return_view == Some(ActiveView::Launcher)
+                && matches!(self.query.mode, Mode::Files | Mode::Content)
+            {
+                settings.show_search(window, cx);
+            }
             settings.can_install = self.update_release.is_some();
             settings.update_status = self.update_status.clone()
         });
@@ -1524,6 +1585,12 @@ impl Launcher {
             |this, _, event, window, cx| {
                 match event {
                     settings::Event::Close => this.close_settings(window, cx),
+                    settings::Event::SetWallpaper(path) => this.apply_wallpaper(
+                        Ok(path.clone()),
+                        wallpapers::Trigger::Picker,
+                        window,
+                        cx,
+                    ),
                     settings::Event::OpenConfig => {
                         this.shell_event(ShellEvent::OpenConfig, window, cx)
                     }
@@ -1656,7 +1723,11 @@ impl Launcher {
         match result {
             Ok(()) => {
                 let enable_updates = config.auto_check_updates && !self.config.auto_check_updates;
+                let wallpaper_changed = self.config.wallpaper != config.wallpaper;
                 self.config = config;
+                if wallpaper_changed {
+                    self.schedule_wallpaper(window, cx);
+                }
                 let _ = self
                     .clipboard_worker
                     .try_send(clipboard::Command::Enabled(self.config.clipboard_history));
@@ -1791,18 +1862,17 @@ impl Launcher {
             .mb_2()
             .px_3()
             .py_2()
-            .rounded_md()
-            .border_1()
+            .border_b_1()
             .border_color(theme.border)
             .flex()
             .flex_col()
-            .gap_2()
+            .gap_1()
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap_2()
-                    .text_size(px(11.))
+                    .text_size(px(12.))
                     .text_color(theme.muted_foreground)
                     .child(Icon::new(IconName::Clock).with_size(px(13.)))
                     .child("最近使用"),
@@ -1854,9 +1924,20 @@ impl Launcher {
             Kind::Folder => IconName::Folder,
             Kind::Content => IconName::FileText,
             Kind::Uninstall => IconName::AppWindow,
-            Kind::ClipboardText | Kind::ClipboardLink => IconName::FileText,
+            Kind::ClipboardText if self.query.mode != Mode::Clipboard => IconName::Clipboard,
+            Kind::ClipboardText => IconName::FileText,
+            Kind::ClipboardLink => IconName::Link,
             Kind::ClipboardImage | Kind::ClipboardFiles => IconName::File,
-            Kind::SystemCommand => IconName::Command,
+            Kind::SystemCommand => match system_commands::resolve(&candidate.id) {
+                Some(BuiltinAction::Saved) => IconName::BookOpen,
+                Some(BuiltinAction::Todos) => IconName::CircleCheck,
+                Some(BuiltinAction::Ports) => IconName::Link,
+                Some(BuiltinAction::SoftwareUpdates | BuiltinAction::SoftwareUpdatesAll) => {
+                    IconName::RefreshCw
+                }
+                Some(BuiltinAction::Preferences) => IconName::Settings2,
+                _ => IconName::Command,
+            },
             Kind::SystemSetting => IconName::Settings2,
             Kind::Reminder | Kind::ReminderDraft => IconName::Clock,
             Kind::Monitor => IconName::Activity,
@@ -1868,7 +1949,6 @@ impl Launcher {
             None
         };
         let thumbnail = entry.and_then(|e| e.thumbnail(&self.clipboard_root));
-        let image_preview = entry.and_then(|e| e.image(&self.clipboard_root));
         let image = if candidate.path.as_os_str().is_empty() {
             None
         } else {
@@ -1896,7 +1976,11 @@ impl Launcher {
             .flex()
             .items_center()
             .justify_center()
-            .text_color(theme.primary);
+            .text_color(if selected {
+                theme.primary
+            } else {
+                theme.muted_foreground
+            });
         let icon = if let Some(path) = thumbnail {
             icon.child(img(path).size(px(36.)).object_fit(ObjectFit::Contain))
         } else {
@@ -1907,7 +1991,8 @@ impl Launcher {
         };
         div()
             .w_full()
-            .h(px(60.))
+            .h(px(58.))
+            .py(px(1.))
             .px_3()
             .child(
                 div()
@@ -1916,7 +2001,7 @@ impl Launcher {
                     .w_full()
                     .h_full()
                     .px_3()
-                    .rounded_md()
+                    .rounded_lg()
                     .flex()
                     .items_center()
                     .gap_2()
@@ -1925,7 +2010,9 @@ impl Launcher {
                     } else {
                         theme.background
                     })
-                    .hover(|style| style.bg(theme.accent))
+                    .when(!selected, |row| {
+                        row.hover(|style| style.bg(theme.list_hover))
+                    })
                     .child(
                         div()
                             .id(("open", index))
@@ -1957,10 +2044,9 @@ impl Launcher {
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(11.))
-                                            .font_family(theme.mono_font_family.clone())
+                                            .text_size(px(12.))
                                             .text_color(theme.muted_foreground)
-                                            .text_ellipsis()
+                                            .text_ellipsis_middle()
                                             .child(detail),
                                     ),
                             )
@@ -1976,14 +2062,13 @@ impl Launcher {
                                             .py_1()
                                             .rounded_sm()
                                             .bg(theme.secondary)
-                                            .text_size(px(11.))
-                                            .font_family(theme.mono_font_family.clone())
+                                            .text_size(px(12.))
                                             .text_color(theme.muted_foreground)
                                             .child(shortcut),
                                     )
                                 },
                             )
-                            .when(selected, |this| {
+                            .when(selected && !clipboard, |this| {
                                 this.child(
                                     Icon::new(IconName::CornerDownLeft)
                                         .with_size(px(14.))
@@ -1992,30 +2077,23 @@ impl Launcher {
                             })
                             .on_mouse_down(
                                 MouseButton::Left,
-                                cx.listener(move |this, _, window, cx| {
+                                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
                                     this.selected = index;
-                                    this.open_selected(window, cx);
+                                    if clipboard && event.click_count < 2 {
+                                        this.input.update(cx, |input, cx| input.focus(window, cx));
+                                        cx.notify();
+                                    } else {
+                                        this.open_selected(window, cx);
+                                    }
                                 }),
                             ),
                     )
                     .when(clipboard, |this| {
-                        this.when_some(image_preview, |this, path| {
-                            this.child(
-                                Button::new(("preview-clipboard", index))
-                                    .label("预览")
-                                    .ghost()
-                                    .small()
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        this.clipboard_preview = Some(path.clone());
-                                        this.active_view = ActiveView::ClipboardPreview;
-                                        window.focus(&this.dialog_focus, cx);
-                                        cx.notify();
-                                    })),
-                            )
-                        })
-                        .child(
+                        this.child(
                             Button::new(("remove-clipboard", index))
-                                .label("删除")
+                                .icon(IconName::Trash)
+                                .tooltip("删除此条历史")
+                                .text_color(theme.muted_foreground)
                                 .ghost()
                                 .small()
                                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -2069,6 +2147,7 @@ impl Drop for Launcher {
 
 impl Render for Launcher {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_preview(window, cx);
         match self.active_view {
             ActiveView::Launcher => {}
             ActiveView::Settings => {
@@ -2136,71 +2215,10 @@ impl Render for Launcher {
                 }
             }
             ActiveView::ClipboardPreview => {
-                if let Some(path) = self.clipboard_preview.clone() {
-                    let theme = cx.theme();
-                    return div()
-                        .size_full()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .bg(rgba(0x000000d9))
-                        .capture_key_down(cx.listener(Self::key_down))
-                        .child(
-                            div()
-                                .w(px(900.))
-                                .h(px(640.))
-                                .max_w_full()
-                                .max_h_full()
-                                .p_3()
-                                .flex()
-                                .flex_col()
-                                .gap_2()
-                                .bg(theme.background)
-                                .border_1()
-                                .border_color(theme.border)
-                                .child(
-                                    div()
-                                        .w_full()
-                                        .flex_shrink_0()
-                                        .flex()
-                                        .items_center()
-                                        .justify_between()
-                                        .child(
-                                            div()
-                                                .text_size(px(13.))
-                                                .text_color(theme.foreground)
-                                                .child("图片预览"),
-                                        )
-                                        .child(
-                                            Button::new("close-clipboard-preview")
-                                                .label("关闭")
-                                                .ghost()
-                                                .small()
-                                                .on_click(cx.listener(|this, _, window, cx| {
-                                                    this.clipboard_preview = None;
-                                                    this.return_to_launcher_view();
-                                                    this.input.update(cx, |input, cx| {
-                                                        input.focus(window, cx)
-                                                    });
-                                                    cx.notify();
-                                                })),
-                                        ),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_h_0()
-                                        .w_full()
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .child(
-                                            img(path).size_full().object_fit(ObjectFit::Contain),
-                                        ),
-                                ),
-                        )
-                        .into_any_element();
+                if self.selected_entry().is_some() {
+                    return self.preview_screen(cx);
                 }
+                self.close_preview(window, cx);
             }
         }
         if self.query.mode == Mode::Monitor {
@@ -2219,10 +2237,17 @@ impl Render for Launcher {
         .w_full();
         let empty = if self.searching {
             "正在搜索…"
+        } else if self.query.has_scope() && self.results.is_empty() {
+            match self.query.scope() {
+                Err(reason) => reason,
+                Ok(Some(scope)) if scope.term.is_empty() => "在目录后输入空格和关键词",
+                _ if self.status.starts_with("无法搜索") => "临时目录不可用",
+                _ => "此目录中没有匹配结果",
+            }
         } else if matches!(self.query.mode, Mode::Files | Mode::Content)
             && self.config.search_roots.is_empty()
         {
-            "先选择搜索目录"
+            "选择临时目录，或编辑默认搜索目录"
         } else if self.query.mode == Mode::Content && self.query.text.is_empty() {
             "输入要查找的文本"
         } else if self.query.mode == Mode::Clipboard && self.clipboard_entries.is_empty() {
@@ -2234,7 +2259,9 @@ impl Render for Launcher {
         } else {
             "没有匹配结果"
         };
-        let show_recent = self.query.mode == Mode::Apps && self.query.text.is_empty();
+        let show_recent = self.query.mode == Mode::Apps
+            && self.query.text.is_empty()
+            && !self.history.entries.is_empty();
         let recent = show_recent.then(|| self.recent(cx));
         let theme = cx.theme();
         let input_focused =
@@ -2243,8 +2270,8 @@ impl Render for Launcher {
             (Mode::Apps, IconName::AppWindow, "全部"),
             (Mode::Files, IconName::FolderSearch, "文件"),
             (Mode::Content, IconName::FileText, "内容"),
-            (Mode::Clipboard, IconName::FileText, "剪贴板"),
-            (Mode::Uninstall, IconName::AppWindow, "卸载"),
+            (Mode::Clipboard, IconName::Clipboard, "剪贴板"),
+            (Mode::Uninstall, IconName::Trash, "卸载"),
             (Mode::System, IconName::Settings2, "系统"),
             (Mode::Reminders, IconName::Clock, "提醒"),
             (Mode::Monitor, IconName::Activity, "监控"),
@@ -2258,10 +2285,9 @@ impl Render for Launcher {
             .capture_key_down(cx.listener(Self::key_down))
             .child(
                 div()
-                    .h(px(38.))
-                    .flex_shrink_0()
+                    .h(px(46.))
                     .px_5()
-                    .pt_2()
+                    .flex_shrink_0()
                     .flex()
                     .items_center()
                     .justify_between()
@@ -2270,40 +2296,20 @@ impl Render for Launcher {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .text_color(theme.primary)
-                            .child(Icon::new(IconName::Command).with_size(px(14.)))
+                            .child(Icon::new(IconName::Command).with_size(px(16.)))
                             .child(
                                 div()
-                                    .text_size(px(11.))
-                                    .font_family(theme.mono_font_family.clone())
+                                    .text_size(px(14.))
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child("STARTER"),
+                                    .child("Starter"),
                             ),
                     )
                     .child(
                         div()
                             .flex()
                             .items_center()
-                            .gap_3()
-                            .child(
-                                Button::new("search-focus-status")
-                                    .label(if input_focused {
-                                        "可直接输入 · ↑↓ 选择"
-                                    } else {
-                                        "点击搜索框输入"
-                                    })
-                                    .ghost()
-                                    .small()
-                                    .text_color(if input_focused {
-                                        theme.primary
-                                    } else {
-                                        theme.muted_foreground
-                                    })
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.input.update(cx, |input, cx| input.focus(window, cx));
-                                        cx.notify();
-                                    })),
-                            )
+                            .gap_1()
+                            .text_color(theme.muted_foreground)
                             .child(
                                 Button::new("software-updates")
                                     .label("软件更新")
@@ -2346,24 +2352,24 @@ impl Render for Launcher {
             )
             .child(
                 div()
-                    .px_5()
-                    .py_3()
-                    .border_b_2()
+                    .mx_4()
+                    .px_2()
+                    .py_1p5()
+                    .flex_shrink_0()
+                    .rounded_xl()
+                    .border_1()
+                    .bg(theme.muted)
                     .border_color(if input_focused {
-                        theme.primary
+                        theme.primary.opacity(0.58)
                     } else {
                         theme.border
                     })
                     .child(
-                        Input::new(&self.input)
-                            .large()
-                            .appearance(false)
-                            .font_family(theme.mono_font_family.clone())
-                            .prefix(
-                                Icon::new(IconName::Search)
-                                    .with_size(px(20.))
-                                    .text_color(theme.primary),
-                            ),
+                        Input::new(&self.input).large().appearance(false).prefix(
+                            Icon::new(IconName::Search)
+                                .with_size(px(20.))
+                                .text_color(theme.primary),
+                        ),
                     ),
             )
             .child(
@@ -2377,13 +2383,16 @@ impl Render for Launcher {
                     .child(
                         div()
                             .flex()
+                            .w_full()
                             .gap_1()
+                            .justify_between()
                             .children(modes.map(|(mode, icon, label)| {
                                 Button::new(label)
                                     .icon(icon)
                                     .label(label)
                                     .ghost()
                                     .small()
+                                    .text_color(theme.muted_foreground)
                                     .when(self.query.mode == mode, |button| {
                                         button.bg(theme.accent).text_color(theme.primary)
                                     })
@@ -2396,6 +2405,10 @@ impl Render for Launcher {
                                     }))
                             })),
                     ),
+            )
+            .when(
+                matches!(self.query.mode, Mode::Files | Mode::Content),
+                |el| el.child(self.scope_bar(cx)),
             )
             .when_some(recent, |this, recent| this.child(recent))
             .when(
@@ -2439,39 +2452,52 @@ impl Render for Launcher {
                                 .text_color(theme.muted_foreground)
                                 .child(if self.query.mode == Mode::Clipboard {
                                     "输入关键词，或用 图片 / 文件 / 链接 / 文本 / 日期 筛选"
+                                } else if self.query.mode == Mode::Files {
+                                    "例如  /f /path ~/Documents 项目报告"
+                                } else if self.query.mode == Mode::Content {
+                                    "例如  /c /path ~/code 关键词"
                                 } else {
                                     "输入 / 查看全部功能，或直接搜索中文名称"
                                 }),
-                        )
-                        .when(
-                            matches!(self.query.mode, Mode::Files | Mode::Content)
-                                && self.config.search_roots.is_empty(),
-                            |this| {
-                                this.child(
-                                    Button::new("configure-search")
-                                        .label("设置搜索目录")
-                                        .ghost()
-                                        .small()
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.open_settings(window, cx)
-                                        })),
-                                )
-                            },
                         ),
                 )
             })
-            .when(!self.results.is_empty(), |this| this.child(list))
+            .when(!self.results.is_empty(), |this| {
+                if self.query.mode == Mode::Clipboard {
+                    this.child(
+                        div()
+                            .flex()
+                            .min_h_0()
+                            .flex_1()
+                            .w_full()
+                            .image_cache(retain_all("clip-thumbnails"))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .h_full()
+                                    .flex()
+                                    .flex_col()
+                                    .child(list),
+                            )
+                            .child(self.preview_sidebar(cx)),
+                    )
+                } else {
+                    this.child(list)
+                }
+            })
             .child(
                 div()
                     .px_5()
-                    .py_3()
+                    .py_2()
+                    .bg(theme.muted)
                     .flex_shrink_0()
                     .border_t_1()
                     .border_color(theme.border)
                     .flex()
                     .items_center()
                     .justify_between()
-                    .text_size(px(10.))
+                    .text_size(px(11.))
                     .text_color(theme.muted_foreground)
                     .child(
                         div()
@@ -2485,7 +2511,7 @@ impl Render for Launcher {
                             .flex_shrink_0()
                             .ml_3()
                             .child(if self.query.mode == Mode::Clipboard {
-                                "↑↓ 选择   ↵ 复制并收起   ⇧↵ 复制"
+                                "↑↓ 选择   ⌘Y 预览   ↵ 复制并收起   ⇧↵ 复制"
                             } else if self.query.mode == Mode::Uninstall {
                                 "↑↓ 选择   ↵ 查看卸载确认   Esc 返回"
                             } else if self

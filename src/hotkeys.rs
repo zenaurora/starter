@@ -9,6 +9,7 @@ use std::{
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
     Toggle,
+    NextWallpaper,
     Applications(Vec<String>),
 }
 
@@ -88,6 +89,9 @@ pub fn compose(parts: &[String]) -> Result<String> {
 
 pub fn bindings(config: &Config) -> Result<Vec<(HotKey, Action)>> {
     let mut bindings = vec![(parse(&config.launcher_hotkey)?, Action::Toggle)];
+    if !config.wallpaper.next_hotkey.trim().is_empty() {
+        bindings.push((parse(&config.wallpaper.next_hotkey)?, Action::NextWallpaper));
+    }
     for shortcut in config.shortcuts.iter().filter(|shortcut| shortcut.enabled) {
         ensure!(
             !shortcut.applications.is_empty()

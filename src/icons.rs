@@ -1,5 +1,5 @@
 use async_channel::{Receiver, Sender};
-use gpui_kit::RenderImage;
+use gpui::RenderImage;
 use image::{Frame, RgbaImage};
 use std::{
     cell::RefCell,
@@ -70,22 +70,26 @@ impl Icons {
     }
 
     pub fn insert(&mut self, loaded: Loaded) {
-        const MAX_CACHE_SIZE: usize = 512;
         let Cache { images, lru } = &mut *self.cache.borrow_mut();
-
-        // Evict least recently used if at capacity
-        while images.len() >= MAX_CACHE_SIZE && !lru.is_empty() {
-            if let Some(old_path) = lru.pop_front() {
-                images.remove(&old_path);
-            }
-        }
-
         images.insert(loaded.path.clone(), loaded.image);
-
-        // Add to LRU if not already present
-        if !lru.iter().any(|p| p == &loaded.path) {
+        if !lru.contains(&loaded.path) {
             lru.push_back(loaded.path);
         }
+    }
+
+    /// Dropping the Rust handle alone leaves the rendered sprite in GPUI's
+    /// atlas. Return evicted images so the active window can evict them too.
+    pub fn trim(&mut self, visible: bool) -> Vec<Arc<RenderImage>> {
+        let limit = if visible { 192 } else { 64 };
+        let Cache { images, lru } = &mut *self.cache.borrow_mut();
+        let mut evicted = Vec::new();
+        while images.len() > limit {
+            let Some(path) = lru.pop_front() else { break };
+            if let Some(Some(image)) = images.remove(&path) {
+                evicted.push(image);
+            }
+        }
+        evicted
     }
 }
 
@@ -102,6 +106,24 @@ fn load(path: &PathBuf) -> Option<Arc<RenderImage>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hiding_releases_cold_icons_but_retains_recent_hits() {
+        let (mut icons, _) = Icons::new();
+        for i in 0..200 {
+            icons.insert(Loaded {
+                path: PathBuf::from(i.to_string()),
+                image: Some(Arc::new(RenderImage::new(vec![Frame::new(
+                    RgbaImage::new(1, 1),
+                )]))),
+            });
+        }
+        assert!(icons.get(&PathBuf::from("0")).is_some());
+        assert_eq!(icons.trim(true).len(), 8);
+        assert_eq!(icons.trim(false).len(), 128);
+        assert!(icons.get(&PathBuf::from("0")).is_some());
+        assert_eq!(icons.cache.borrow().images.len(), 64);
+    }
 
     #[test]
     fn shared_handles_reuse_in_flight_requests_loaded_images_and_failed_results() {

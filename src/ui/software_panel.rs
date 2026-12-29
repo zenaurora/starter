@@ -1,16 +1,13 @@
 use super::task_terminal::TerminalView;
 use crate::icons::Icons;
-use gpui_kit::{
-    assets::IconName,
-    base::{Disableable, TestSupportExt},
-    component::{
-        ActiveTheme, Icon, Sizable,
-        button::{Button, ButtonVariants},
-        input::{Input, InputEvent, InputState},
-        menu::{PopupMenu, PopupMenuItem},
-    },
-    prelude::FluentBuilder,
-    *,
+use gpui::{prelude::FluentBuilder, *};
+use gpui_kit::assets::IconName;
+use gpui_kit::base::{Disableable, TestSupportExt};
+use gpui_kit::component::{
+    ActiveTheme, Icon, Sizable,
+    button::{Button, ButtonVariants},
+    input::{Input, InputEvent, InputState},
+    menu::{PopupMenu, PopupMenuItem},
 };
 use starter::{
     catalog::Application,
@@ -1426,7 +1423,8 @@ impl Render for SoftwarePanel {
 mod tests {
     use super::*;
     use core::prelude::v1::test;
-    use gpui_kit::{base::Root, test::TestQueryExt, test::TestWindowExt};
+
+    use gpui_kit::test::{TestQueryExt, TestWindowExt};
     use starter::software_updates::{Invocation, Source};
 
     #[test]
@@ -1456,28 +1454,22 @@ mod tests {
             search: name.to_lowercase(),
         })
     }
-    #[gpui_kit::test]
+    #[gpui::test]
     fn opening_an_application_explains_the_handoff_and_preserves_launch_errors(
         cx: &mut TestAppContext,
     ) {
-        cx.update(gpui_kit::init);
-        let (handle, panel) = cx
-            .update(|cx| {
-                gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                    cx.new(|cx| {
-                        SoftwarePanel::from_inventory(
-                            ThemeName::Catppuccin,
-                            Arc::default(),
-                            vec![],
-                            Icons::new().0,
-                            window,
-                            cx,
-                        )
-                    })
-                })
+        let (handle, panel) = crate::ui_test::window(cx, DEFAULT_WINDOW_SIZE, |window, cx| {
+            cx.new(|cx| {
+                SoftwarePanel::from_inventory(
+                    ThemeName::Catppuccin,
+                    Arc::default(),
+                    vec![],
+                    Icons::new().0,
+                    window,
+                    cx,
+                )
             })
-            .unwrap();
-        let handle: WindowHandle<Root> = handle.downcast().unwrap();
+        });
         let handoffs = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let count = handoffs.clone();
         let _handoff = cx.update(|cx| {
@@ -1549,13 +1541,12 @@ mod tests {
         assert_eq!(cx.opened_url().as_deref(), Some(url));
         assert_eq!(handoffs.load(Ordering::Relaxed), 2);
     }
-    #[gpui_kit::test]
+    #[gpui::test]
     fn application_rows_switch_from_fallback_to_shared_bundle_icons(cx: &mut TestAppContext) {
         use crate::icons::Loaded;
         use image::{Frame, RgbaImage};
         use std::path::PathBuf;
 
-        cx.update(gpui_kit::init);
         let paths = [
             PathBuf::from("/Applications/Store.app"),
             PathBuf::from("/Applications/Brew.app"),
@@ -1569,43 +1560,37 @@ mod tests {
                 image: None,
             });
         }
-        let (handle, panel) = cx
-            .update(|cx| {
-                gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                    cx.new(|cx| {
-                        let mut panel = SoftwarePanel::from_inventory(
-                            ThemeName::Catppuccin,
-                            Arc::default(),
-                            vec![],
-                            icons.clone(),
-                            window,
-                            cx,
-                        );
-                        let mut snapshot = Snapshot::default();
-                        snapshot.items = [
-                            Source::AppStore,
-                            Source::Cask,
-                            Source::Application,
-                            Source::Formula,
-                        ]
-                        .into_iter()
-                        .enumerate()
-                        .map(|(i, source)| {
-                            let mut item =
-                                (*software(&format!("item-{i}"), UpdateState::Manual)).clone();
-                            item.source = source;
-                            item.path = Some(paths[i].clone());
-                            Arc::new(item)
-                        })
-                        .collect();
-                        panel.snapshot = Arc::new(snapshot);
-                        panel.filter_rows(cx);
-                        panel
-                    })
+        let (handle, panel) = crate::ui_test::window(cx, DEFAULT_WINDOW_SIZE, |window, cx| {
+            cx.new(|cx| {
+                let mut panel = SoftwarePanel::from_inventory(
+                    ThemeName::Catppuccin,
+                    Arc::default(),
+                    vec![],
+                    icons.clone(),
+                    window,
+                    cx,
+                );
+                let mut snapshot = Snapshot::default();
+                snapshot.items = [
+                    Source::AppStore,
+                    Source::Cask,
+                    Source::Application,
+                    Source::Formula,
+                ]
+                .into_iter()
+                .enumerate()
+                .map(|(i, source)| {
+                    let mut item = (*software(&format!("item-{i}"), UpdateState::Manual)).clone();
+                    item.source = source;
+                    item.path = Some(paths[i].clone());
+                    Arc::new(item)
                 })
+                .collect();
+                panel.snapshot = Arc::new(snapshot);
+                panel.filter_rows(cx);
+                panel
             })
-            .unwrap();
-        let handle: WindowHandle<Root> = handle.downcast().unwrap();
+        });
         cx.update_window(handle.into(), |_, window, cx| {
             window.render_frame(cx);
             for i in 0_usize..4 {
@@ -1630,60 +1615,41 @@ mod tests {
         })
         .unwrap();
     }
-    #[gpui_kit::test]
+    #[gpui::test]
     fn long_software_rows_keep_columns_aligned_and_actions_inside_the_window(
         cx: &mut TestAppContext,
     ) {
-        cx.update(gpui_kit::init);
-        let (handle, panel) = cx
-            .update(|cx| {
-                gpui_kit::open_window(
-                    WindowOptions {
-                        window_bounds: Some(WindowBounds::Windowed(Bounds {
-                            origin: Point::default(),
-                            size: size(px(720.), px(560.)),
-                        })),
-                        ..Default::default()
-                    },
+        let (handle, panel) = crate::ui_test::window(cx, size(px(720.), px(560.)), |window, cx| {
+            cx.new(|cx| {
+                let mut panel = SoftwarePanel::from_inventory(
+                    ThemeName::Catppuccin,
+                    Arc::default(),
+                    vec![],
+                    Icons::new().0,
+                    window,
                     cx,
-                    |window, cx| {
-                        cx.new(|cx| {
-                            let mut panel = SoftwarePanel::from_inventory(
-                                ThemeName::Catppuccin,
-                                Arc::default(),
-                                vec![],
-                                Icons::new().0,
-                                window,
-                                cx,
-                            );
-                            let mut long = (*software("long-tool", UpdateState::Available)).clone();
-                            long.name = "Very long application 名称 ".repeat(8);
-                            long.description =
-                                "Resource monitor with a very long description ".repeat(12);
-                            long.installed = "2026.10.27.1234567890+build.1234567890".into();
-                            long.latest = Some("2026.10.28.1234567890+build.1234567890".into());
-                            let mut snapshot = Snapshot::default();
-                            snapshot.items = vec![
-                                Arc::new(long),
-                                software("dbx", UpdateState::Available),
-                                software("gh", UpdateState::Unchecked),
-                            ];
-                            snapshot.items.extend(
-                                (3..30).map(|i| {
-                                    software(&format!("tool-{i}"), UpdateState::Unchecked)
-                                }),
-                            );
-                            snapshot.warnings.push("unavailable source".into());
-                            panel.feedback = "软件源检查提示 ".repeat(50);
-                            panel.snapshot = Arc::new(snapshot);
-                            panel.filter_rows(cx);
-                            panel
-                        })
-                    },
-                )
+                );
+                let mut long = (*software("long-tool", UpdateState::Available)).clone();
+                long.name = "Very long application 名称 ".repeat(8);
+                long.description = "Resource monitor with a very long description ".repeat(12);
+                long.installed = "2026.10.27.1234567890+build.1234567890".into();
+                long.latest = Some("2026.10.28.1234567890+build.1234567890".into());
+                let mut snapshot = Snapshot::default();
+                snapshot.items = vec![
+                    Arc::new(long),
+                    software("dbx", UpdateState::Available),
+                    software("gh", UpdateState::Unchecked),
+                ];
+                snapshot.items.extend(
+                    (3..30).map(|i| software(&format!("tool-{i}"), UpdateState::Unchecked)),
+                );
+                snapshot.warnings.push("unavailable source".into());
+                panel.feedback = "软件源检查提示 ".repeat(50);
+                panel.snapshot = Arc::new(snapshot);
+                panel.filter_rows(cx);
+                panel
             })
-            .unwrap();
-        let handle: WindowHandle<Root> = handle.downcast().unwrap();
+        });
         cx.run_until_parked();
         for width in [720., 600.] {
             cx.simulate_window_resize(handle.into(), size(px(width), px(560.)));
@@ -1758,49 +1724,33 @@ mod tests {
         })
         .unwrap();
     }
-    #[gpui_kit::test]
+    #[gpui::test]
     fn context_menu_stays_in_window_dismisses_and_single_update_starts_directly(
         cx: &mut TestAppContext,
     ) {
-        cx.update(gpui_kit::init);
-        let (handle, panel) = cx
-            .update(|cx| {
-                gpui_kit::open_window(
-                    WindowOptions {
-                        window_bounds: Some(WindowBounds::Windowed(Bounds {
-                            origin: Point::default(),
-                            size: size(px(600.), px(400.)),
-                        })),
-                        ..Default::default()
-                    },
+        let (handle, panel) = crate::ui_test::window(cx, size(px(600.), px(400.)), |window, cx| {
+            cx.new(|cx| {
+                let mut panel = SoftwarePanel::from_inventory(
+                    ThemeName::Catppuccin,
+                    Arc::default(),
+                    vec![],
+                    Icons::new().0,
+                    window,
                     cx,
-                    |window, cx| {
-                        cx.new(|cx| {
-                            let mut panel = SoftwarePanel::from_inventory(
-                                ThemeName::Catppuccin,
-                                Arc::default(),
-                                vec![],
-                                Icons::new().0,
-                                window,
-                                cx,
-                            );
-                            let mut item = (*software("fixture", UpdateState::Available)).clone();
-                            item.action = Action::Command(Invocation {
-                                program: "/nonexistent/starter-fixture-manager".into(),
-                                args: vec![],
-                            });
-                            item.latest = Some("2.0".into());
-                            let mut snapshot = Snapshot::default();
-                            snapshot.items = vec![Arc::new(item)];
-                            panel.snapshot = Arc::new(snapshot);
-                            panel.filter_rows(cx);
-                            panel
-                        })
-                    },
-                )
+                );
+                let mut item = (*software("fixture", UpdateState::Available)).clone();
+                item.action = Action::Command(Invocation {
+                    program: "/nonexistent/starter-fixture-manager".into(),
+                    args: vec![],
+                });
+                item.latest = Some("2.0".into());
+                let mut snapshot = Snapshot::default();
+                snapshot.items = vec![Arc::new(item)];
+                panel.snapshot = Arc::new(snapshot);
+                panel.filter_rows(cx);
+                panel
             })
-            .unwrap();
-        let handle: WindowHandle<Root> = handle.downcast().unwrap();
+        });
         cx.update_window(handle.into(), |_, window, cx| {
             panel.update(cx, |panel, cx| {
                 panel.open_menu(
@@ -1838,36 +1788,30 @@ mod tests {
         })
         .unwrap();
     }
-    #[gpui_kit::test]
+    #[gpui::test]
     fn selection_survives_filters_review_does_not_execute_and_terminal_is_lazy(
         cx: &mut TestAppContext,
     ) {
-        cx.update(gpui_kit::init);
-        let (handle, panel) = cx
-            .update(|cx| {
-                gpui_kit::open_window(WindowOptions::default(), cx, |window, cx| {
-                    cx.new(|cx| {
-                        let mut panel = SoftwarePanel::from_inventory(
-                            ThemeName::Catppuccin,
-                            Arc::default(),
-                            vec![],
-                            Icons::new().0,
-                            window,
-                            cx,
-                        );
-                        let mut snapshot = Snapshot::default();
-                        snapshot.items = vec![
-                            software("alpha", UpdateState::Available),
-                            software("beta", UpdateState::Unchecked),
-                        ];
-                        panel.snapshot = Arc::new(snapshot);
-                        panel.filter_rows(cx);
-                        panel
-                    })
-                })
+        let (handle, panel) = crate::ui_test::window(cx, DEFAULT_WINDOW_SIZE, |window, cx| {
+            cx.new(|cx| {
+                let mut panel = SoftwarePanel::from_inventory(
+                    ThemeName::Catppuccin,
+                    Arc::default(),
+                    vec![],
+                    Icons::new().0,
+                    window,
+                    cx,
+                );
+                let mut snapshot = Snapshot::default();
+                snapshot.items = vec![
+                    software("alpha", UpdateState::Available),
+                    software("beta", UpdateState::Unchecked),
+                ];
+                panel.snapshot = Arc::new(snapshot);
+                panel.filter_rows(cx);
+                panel
             })
-            .unwrap();
-        let handle: WindowHandle<Root> = handle.downcast().unwrap();
+        });
         cx.update_window(handle.into(), |_, window, cx| {
             panel.update(cx, |panel, cx| {
                 assert!(panel.terminal.is_none());
