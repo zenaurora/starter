@@ -207,6 +207,7 @@ fn now() -> u64 {
 struct Store {
     root: PathBuf,
     entries: Vec<Entry>,
+    protected: crate::proxy::SubscriptionFilter,
 }
 impl Store {
     fn open(root: PathBuf) -> Result<Self> {
@@ -241,7 +242,11 @@ impl Store {
         } else {
             Vec::new()
         };
-        let mut store = Self { root, entries };
+        let mut store = Self {
+            root,
+            entries,
+            protected: Default::default(),
+        };
         store.prune(now());
         store.save()?;
         store.clean_assets()?;
@@ -291,6 +296,21 @@ impl Store {
         Ok(())
     }
 
+    /// The first clipboard poll can precede a successful subscription
+    /// import. Remove only exact matches, without clearing unrelated history.
+    fn protect(&mut self, protected: crate::proxy::SubscriptionFilter) -> Result<bool> {
+        self.protected = protected;
+        let before = self.entries.len();
+        self.entries.retain(
+            |entry| !matches!(&entry.payload,Payload::Text(text) if self.protected.contains(text)),
+        );
+        if before == self.entries.len() {
+            return Ok(false);
+        }
+        self.save()?;
+        Ok(true)
+    }
+
     fn record(&mut self, raw: Raw, time: u64) -> Result<bool> {
         let size = match &raw {
             Raw::Text(text) => text.len(),
@@ -299,6 +319,12 @@ impl Store {
         };
         ensure!(size <= MAX_ITEM_BYTES, "剪贴板内容超过 16 MiB，未记录");
         if size == 0 {
+            return Ok(false);
+        }
+        // Do not hash, index or persist recognizable proxy credentials.
+        if let Raw::Text(text) = &raw
+            && (crate::proxy::sensitive_text(text) || self.protected.contains(text))
+        {
             return Ok(false);
         }
         let mut hash = Sha256::new();
@@ -480,6 +506,7 @@ fn private_write_with(path: &Path, write: impl FnOnce(&mut fs::File) -> Result<(
 }
 
 pub enum Command {
+    ProtectSubscriptions(crate::proxy::SubscriptionFilter),
     Enabled(bool),
     Restore(String),
     Remove(String),
@@ -514,6 +541,14 @@ pub fn start(root: PathBuf, enabled: bool) -> (Sender<Command>, Receiver<Event>)
                 loop {
                     while let Ok(command) = commands.try_recv() {
                         let result = match command {
+                            Command::ProtectSubscriptions(filter) => {
+                                store.protect(filter).map(|changed| {
+                                    if changed {
+                                        let _ = events
+                                            .send_blocking(Event::Snapshot(store.entries.clone()));
+                                    }
+                                })
+                            }
                             Command::Enabled(value) => {
                                 if enabled != value {
                                     enabled = value;
@@ -651,6 +686,25 @@ mod tests {
         assert_ne!(image, store.entries[1].thumbnail(&root).unwrap());
         fs::remove_file(file).unwrap();
         assert!(store.restore(&store.entries[0].id).is_err());
+    }
+
+    #[test]
+    fn only_known_opaque_subscriptions_are_removed_and_excluded() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut store = Store::open(dir.path().into())?;
+        let url = "https://example.org/abc123";
+        assert!(store.record(Raw::Text(url.into()), now())?);
+        assert!(store.record(Raw::Text("https://example.org/docs".into()), now())?);
+        assert!(store.protect(crate::proxy::SubscriptionFilter::new([url].into_iter()))?);
+        assert!(!store.record(Raw::Text(format!("  {url} ")), now())?);
+        assert!(!store.record(
+            Raw::Text("https://example.org/sub?token=fake".into()),
+            now()
+        )?);
+        let entries = Store::open(dir.path().into())?.entries;
+        assert_eq!(entries.len(), 1);
+        assert_eq!(entries[0].title, "https://example.org/docs");
+        Ok(())
     }
 
     #[test]

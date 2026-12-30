@@ -4,7 +4,9 @@ Starter 是一个使用 Rust 和 GPU 原生渲染的桌面启动器。它常驻�
 
 **仅支持 macOS** · `Option+Space`
 
-[Starter 0.11.0 更新说明](docs/releases/0.11.0.md)
+[下载 Starter 0.12.0 · macOS Apple Silicon](https://github.com/zenaurora/starter/releases/download/v0.12.0/Starter-0.12.0-macos-arm64.dmg) · [更新说明](docs/releases/0.12.0.md)
+
+本次仅发布 arm64 安装包。Intel Mac 可继续使用 [0.11.0](https://github.com/zenaurora/starter/releases/tag/v0.11.0)。
 
 ## 功能
 
@@ -15,6 +17,7 @@ Starter 是一个使用 Rust 和 GPU 原生渲染的桌面启动器。它常驻�
 - CPU、GPU、内存、磁盘、网络和电源趋势，支持查看应用与进程占用
 - 应用卸载、自动更新和配置管理
 - 桌面壁纸预览、按主题定时轮换及全局快捷键切换
+- [网络代理](docs/proxy.md)，内置 Concord，支持按应用分流、订阅与策略组、局域网共享、延迟和上下行测速、实时连接及流量统计
 - 本机软件更新：多来源清单、右键更新、自动版本检测与按项执行（macOS）
 - 常用收藏：直接输入或一键收藏剪贴板，自动命名，无需分类；支持搜索、置顶和复制
 - 轻量待办：快速添加、完成、恢复和删除撤销，与定时提醒独立
@@ -56,6 +59,11 @@ open target/debug/Starter.app
 | `/save 发票`、`常用收藏` | 打开收藏并搜索内容 |
 | `/todo 买牛奶`、`待办` | 打开待办，带入输入内容，再按 Enter 添加 |
 | `/ports 3000`、`端口排查` | 查看指定端口的占用进程 |
+| `/proxy`、`/代理` | 打开代理面板 |
+| `/proxy apps Safari`、`/proxy rules`、`/proxy nodes` | 查找应用并指定代理、管理网络规则或切换节点 |
+| `/proxy local`、`/proxy on`、`/proxy off` | 仅启动本地代理、开启系统代理、关闭代理 |
+| `/proxy test`、`/proxy speed` | 批量测延迟、测当前节点上下行速率 |
+| `/proxy connections`、`/proxy stats` | 查看实时连接或按应用、节点、日期统计的流量 |
 | `/wallpaper`、`/wp`、`壁纸` | 浏览壁纸，设置轮换范围、间隔和快捷键 |
 | `/prev`、`/next` | 立即切换到上一张、下一张壁纸 |
 
@@ -78,6 +86,16 @@ open target/debug/Starter.app
 输入 `/monitor` 后默认显示 GPU 详情。点击任一指标切换详情，折线显示最近 60 次采样，`⌘P` 暂停或继续。各指标的来源、统计范围和硬件限制见[监控说明](docs/monitoring.md)。
 
 用 `↑↓` 选择应用或后台进程，按 `Enter` / `⌘K`、右键或点击行末「操作」打开菜单。支持正常退出、强制退出、发送 SIGTERM 终止进程、定位和复制路径。终止进程和强制退出需要再次确认。正常退出允许应用提示保存或取消，列表会继续刷新，发送退出请求后可在列表中确认进程是否退出。
+
+## 网络代理
+
+点击首页「监控」右侧的「代理」打开总览，或使用菜单栏「Starter → 代理」、设置里的「代理」或 `/proxy`。在总览按 `Esc` 返回原来的搜索。打开面板不会开启代理。
+
+先导入订阅或添加节点，在「应用代理」里给每个应用指定节点或策略组，单独暂停或恢复绑定。规则模式默认让未匹配流量直连。开启「系统代理」后，遵循 macOS 代理设置的应用才会自动接入。也可以只启动本地代理，手动将应用的 HTTP 或 SOCKS5 地址设为 `127.0.0.1:17890`。进程无法识别时，可以为每个应用分配单独的本机端口并手动填入。本版没有 TUN。
+
+「应用代理 → 推荐方案」可预览 Safari、ChatGPT、Telegram 和 Steam 的地区分流。「代理节点」支持嵌套组、按地区和订阅自动更新成员、批量停用与诊断。「网络规则」提供 GeoIP、GeoSite 和 Rule-Set 选择器，可保存、导入与切换 Delin 分流方案。参见 [Delin 示例](docs/examples/Starter-example.dln) 和 [配置迁移说明](docs/proxy.md#分流方案与-delin)。
+
+应用包包含 Concord。首次打包会下载固定版本的内核、对应源码、GeoIP 与 GeoSite 数据并校验 SHA-256。单独用 `cargo run` 调试时先运行一次 `bash scripts/prepare-concord.sh`。操作、配置迁移、凭据保护、实测范围和恢复步骤见[代理说明](docs/proxy.md)。
 
 ## 桌面壁纸
 
@@ -156,6 +174,13 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked --all-targets
 ```
 
+代理集成测试使用本地回环服务和临时目录。读取当前网络服务的只读测试需要已配置的 Wi-Fi 或以太网。
+
+```sh
+bash scripts/prepare-concord.sh
+cargo test --locked --lib proxy:: -- --include-ignored
+```
+
 macOS 更新器测试：
 
 ```sh
@@ -169,10 +194,10 @@ macOS 全屏窗口、焦点恢复和中文输入回归测试（需要辅助功�
 xcrun swift scripts/test-macos-fullscreen.swift --ime
 ```
 
-推送 `v*` 标签会触发 GitHub Actions，构建 Apple Silicon、Intel macOS DMG 并创建 GitHub Release。发布说明放在 `docs/releases/<version>.md`。
+推送 `v*` 标签会触发 GitHub Actions，构建 macOS DMG 并创建 GitHub Release。默认构建 Apple Silicon 和 Intel 两种架构，`v0.12.0` 仅构建 Apple Silicon 版本。发布说明放在 `docs/releases/<version>.md`。
 
 卸载任务的实现教程见[内嵌卸载终端教程](docs/从零读懂Starter内嵌卸载终端.md)，性能优化说明见[性能优化记录](docs/优化路线.md)。
 
 ## 设计边界
 
-Starter 的搜索、提醒、剪贴板和监控功能在本地运行。网络请求用于 GitHub 更新检查和下载，以及打开软件更新面板后的公开版本检测、用户发起的软件源刷新和软件更新；软件更新由各软件原有的管理器或自身更新入口完成。macOS 的清理卸载由 Mole 负责，Starter 负责应用选择、路径校验、任务面板和进程生命周期；原生废纸篓卸载始终保留为不依赖 Mole 的回退方案。
+Starter 的搜索、提醒、剪贴板和监控功能在本地运行。网络代理按用户设置转发流量、更新订阅和执行测速。其他网络请求用于 GitHub 更新检查和下载，以及打开软件更新面板后的公开版本检测、用户发起的软件源刷新和软件更新；软件更新由各软件原有的管理器或自身更新入口完成。macOS 的清理卸载由 Mole 负责，Starter 负责应用选择、路径校验、任务面板和进程生命周期；原生废纸篓卸载始终保留为不依赖 Mole 的回退方案。

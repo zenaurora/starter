@@ -33,6 +33,7 @@ pub(super) fn fixture(cx: &mut TestAppContext) -> (WindowHandle<Root>, Entity<La
                 settings_subscription: None,
                 settings_return_view: None,
                 workbench: None,
+                proxy: Default::default(),
                 active_view: ActiveView::Launcher,
                 workbench_subscription: None,
                 software_panel: None,
@@ -831,6 +832,7 @@ fn mode_navigation_fits_the_launcher_width(cx: &mut TestAppContext) {
             "系统",
             "提醒",
             "监控",
+            "代理",
         ] {
             let button = window.find(id);
             let bounds = button.bounds();
@@ -895,7 +897,7 @@ fn monitor_filters_sorts_and_samples_only_while_its_panel_is_open(cx: &mut TestA
     assert!(!receiver.try_recv().unwrap());
 }
 
-fn monitor_snapshot() -> monitor::Snapshot {
+pub(super) fn monitor_snapshot() -> monitor::Snapshot {
     monitor::Snapshot {
         sampled_at: std::time::Instant::now(),
         cpu_percent: 25.,
@@ -1208,11 +1210,12 @@ fn monitor_actions_support_keyboard_focus_navigation_and_activation(cx: &mut Tes
             "monitor-actions-close",
             "monitor-reveal",
             "monitor-copy-path",
+            "monitor-proxy",
             "monitor-quit",
             "monitor-terminate",
             "monitor-force-quit",
         ];
-        for iteration in 0..12 {
+        for iteration in 0..menu_buttons.len() * 2 {
             window.press("tab", cx);
             assert!(
                 menu_buttons.iter().any(|&id| window
@@ -1224,7 +1227,7 @@ fn monitor_actions_support_keyboard_focus_navigation_and_activation(cx: &mut Tes
                 launcher.read(cx).dialog_focus.is_focused(window)
             );
         }
-        for _ in 0..12 {
+        for _ in 0..menu_buttons.len() * 2 {
             window.press("shift-tab", cx);
             assert!(
                 menu_buttons.iter().any(|&id| window

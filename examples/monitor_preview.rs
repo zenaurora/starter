@@ -1832,6 +1832,8 @@ mod ui {
         settings_subscription: Option<Subscription>,
         settings_return_view: Option<ActiveView>,
         workbench: Option<Entity<workbench::Workbench>>,
+        // The shared UI fixture includes this slot. Never run a proxy in the preview.
+        proxy: Option<()>,
         active_view: ActiveView,
         workbench_subscription: Option<Subscription>,
         #[cfg(target_os = "macos")]
@@ -2135,6 +2137,7 @@ mod ui {
                 settings_subscription: None,
                 settings_return_view: None,
                 workbench: None,
+                proxy: None,
                 active_view: ActiveView::Launcher,
                 workbench_subscription: None,
                 #[cfg(target_os = "macos")]
@@ -2765,6 +2768,10 @@ mod ui {
                     }));
                 }
                 ShellEvent::OpenSettings => self.open_settings(window, cx),
+                ShellEvent::Proxy(_) => {
+                    self.status = "监控预览不启用代理，请在 Starter 中打开".into();
+                    cx.notify();
+                }
                 ShellEvent::NextWallpaper => {} // Never change the desktop from the monitor preview.
                 ShellEvent::OpenConfig => {
                     if let Err(problem) = platform::open_target(&self.config_path) {
@@ -2973,7 +2980,9 @@ mod ui {
                     BuiltinAction::Reminders => self.open_reminders("", window, cx),
                     BuiltinAction::Search(mode) => self.select_mode(mode, window, cx),
                     BuiltinAction::Preferences => self.open_settings(window, cx),
-                    BuiltinAction::Wallpapers | BuiltinAction::ChangeWallpaper(_) => {}
+                    BuiltinAction::Proxy
+                    | BuiltinAction::Wallpapers
+                    | BuiltinAction::ChangeWallpaper(_) => {}
                     BuiltinAction::Monitor => self.open_monitor(window, cx),
                     BuiltinAction::Saved => {
                         self.open_workbench(workbench::Section::Saved, window, cx)
@@ -3273,6 +3282,15 @@ mod ui {
             ));
             self.settings = Some(settings);
             cx.notify();
+        }
+
+        // The standalone monitor preview doesn't initialize the proxy host.
+        fn monitor_proxy_button(
+            &self,
+            _path: Option<&std::path::Path>,
+            _cx: &Context<Self>,
+        ) -> Option<Button> {
+            None
         }
 
         fn open_monitor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3790,16 +3808,6 @@ mod ui {
             let theme = cx.theme();
             let input_focused =
                 window.is_window_active() && self.input.focus_handle(cx).is_focused(window);
-            let modes = [
-                (Mode::Apps, IconName::AppWindow, "全部"),
-                (Mode::Files, IconName::FolderSearch, "文件"),
-                (Mode::Content, IconName::FileText, "内容"),
-                (Mode::Clipboard, IconName::FileText, "剪贴板"),
-                (Mode::Uninstall, IconName::AppWindow, "卸载"),
-                (Mode::System, IconName::Settings2, "系统"),
-                (Mode::Reminders, IconName::Clock, "提醒"),
-                (Mode::Monitor, IconName::Activity, "监控"),
-            ];
             div()
                 .size_full()
                 .flex()
@@ -3904,37 +3912,7 @@ mod ui {
                                 ),
                         ),
                 )
-                .child(
-                    div()
-                        .px_3()
-                        .py_2()
-                        .flex_shrink_0()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .child(
-                            div()
-                                .flex()
-                                .gap_1()
-                                .children(modes.map(|(mode, icon, label)| {
-                                    Button::new(label)
-                                        .icon(icon)
-                                        .label(label)
-                                        .ghost()
-                                        .small()
-                                        .when(self.query.mode == mode, |button| {
-                                            button.bg(theme.accent).text_color(theme.primary)
-                                        })
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            if mode == Mode::Reminders {
-                                                this.open_reminders("", window, cx);
-                                                return;
-                                            }
-                                            this.select_mode(mode, window, cx);
-                                        }))
-                                })),
-                        ),
-                )
+                .child(self.launcher_navigation(cx))
                 .when_some(recent, |this, recent| this.child(recent))
                 .when(
                     matches!(self.update_status, UpdateStatus::Available { .. }),
@@ -4070,6 +4048,7 @@ mod ui {
                 settings_subscription: None,
                 settings_return_view: None,
                 workbench: None,
+                proxy: None,
                 active_view: ActiveView::Launcher,
                 workbench_subscription: None,
                 #[cfg(target_os = "macos")]

@@ -2,6 +2,7 @@ mod clipboard_panel;
 mod error_dialog;
 mod launcher_commands;
 mod monitor_panel;
+mod proxy_panel;
 mod reminder_panel;
 mod search_scope;
 mod software_panel;
@@ -61,6 +62,7 @@ enum ActiveView {
     Launcher,
     Settings,
     Workbench,
+    Proxy,
     SoftwareUpdates,
     UninstallTask,
     PowerConfirmation,
@@ -77,6 +79,7 @@ pub struct Launcher {
     // Preserve a cached main view while Settings is open (the workbench can stay mounted).
     settings_return_view: Option<ActiveView>,
     workbench: Option<Entity<workbench::Workbench>>,
+    proxy: proxy_panel::Host,
     active_view: ActiveView,
     workbench_subscription: Option<Subscription>,
     software_panel: Option<Entity<software_panel::SoftwarePanel>>,
@@ -277,6 +280,9 @@ impl Launcher {
                             if let Some(panel) = &this.software_panel {
                                 panel.update(cx, |_, cx| cx.notify());
                             }
+                            if let Some(panel) = &this.proxy.panel {
+                                panel.update(cx, |_, cx| cx.notify());
+                            }
                             cx.notify();
                         })
                         .is_err()
@@ -389,6 +395,7 @@ impl Launcher {
             settings_subscription: None,
             settings_return_view: None,
             workbench: None,
+            proxy: Default::default(),
             active_view,
             workbench_subscription: None,
             software_panel: None,
@@ -458,6 +465,7 @@ impl Launcher {
             _tasks: tasks,
         };
         this.refresh_apps();
+        this.start_proxy(window, cx);
         this.search(cx);
         this.schedule_wallpaper(window, cx);
         if this.config.auto_check_updates {
@@ -746,6 +754,11 @@ impl Launcher {
             } if generation == self.catalog_generation => {
                 self.candidates = search::app_candidates(&catalog.apps, &self.config);
                 self.catalog = catalog;
+                if let Some(panel) = &self.proxy.panel {
+                    panel.update(cx, |panel, cx| {
+                        panel.set_apps(self.catalog.process_apps(), cx)
+                    });
+                }
                 self.uninstall_targets = uninstall_targets;
                 if let Some(settings) = &self.settings {
                     settings.update(cx, |settings, cx| {
@@ -1017,6 +1030,14 @@ impl Launcher {
     }
 
     fn shell_event(&mut self, event: ShellEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.active_view == ActiveView::Proxy
+            && matches!(
+                event,
+                ShellEvent::OpenSettings | ShellEvent::OpenSystem | ShellEvent::OpenReminders
+            )
+        {
+            self.close_proxy(window, cx);
+        }
         match event {
             ShellEvent::Toggle => {
                 if self.visible && window.is_window_active() {
@@ -1040,6 +1061,7 @@ impl Launcher {
                 }));
             }
             ShellEvent::OpenSettings => self.open_settings(window, cx),
+            ShellEvent::Proxy(action) => self.proxy_action(action, false, window, cx),
             ShellEvent::NextWallpaper => {
                 self.step_wallpaper(
                     starter::wallpaper::Step::Next,
@@ -1104,6 +1126,14 @@ impl Launcher {
     }
 
     fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.active_view == ActiveView::Proxy
+            && let Some(panel) = &self.proxy.panel
+        {
+            self.visible = true;
+            platform::show(window, cx);
+            panel.update(cx, |panel, cx| panel.focus(window, cx));
+            return;
+        }
         if self.active_view == ActiveView::Workbench {
             self.visible = true;
             self.activation_generation = self.activation_generation.wrapping_add(1);
@@ -1190,10 +1220,13 @@ impl Launcher {
         if self.shell.is_none() {
             return;
         }
+        self.visible = false;
+        if self.active_view == ActiveView::Proxy {
+            self.close_proxy(window, cx);
+        }
         if self.settings.is_some() {
             self.close_settings(window, cx);
         }
-        self.visible = false;
         if self.active_view == ActiveView::ClipboardPreview {
             self.return_to_launcher_view();
         }
@@ -1282,6 +1315,12 @@ impl Launcher {
                     self.step_wallpaper(step, wallpapers::Trigger::Launcher, window, cx)
                 }
                 BuiltinAction::Monitor => self.open_monitor(window, cx),
+                BuiltinAction::Proxy => {
+                    let tail = system_commands::parse(&self.query.text)
+                        .filter(|(action, _)| *action == BuiltinAction::Proxy)
+                        .map_or("", |(_, tail)| tail);
+                    self.proxy_action(platform::ProxyAction::parse(tail), true, window, cx);
+                }
                 BuiltinAction::SoftwareUpdates => self.open_software_updates(window, cx),
                 BuiltinAction::SoftwareUpdatesAll => self.open_software_updates_all(window, cx),
                 BuiltinAction::Saved => self.open_workbench(workbench::Section::Saved, window, cx),
@@ -1423,6 +1462,7 @@ impl Launcher {
         if matches!(
             self.active_view,
             ActiveView::Settings
+                | ActiveView::Proxy
                 | ActiveView::Reminder
                 | ActiveView::Workbench
                 | ActiveView::ErrorDialog
@@ -1593,6 +1633,9 @@ impl Launcher {
                     ),
                     settings::Event::OpenConfig => {
                         this.shell_event(ShellEvent::OpenConfig, window, cx)
+                    }
+                    settings::Event::OpenProxy => {
+                        this.proxy_action(platform::ProxyAction::Open, true, window, cx);
                     }
                     settings::Event::CheckUpdates => this.check_updates(window, cx),
                     settings::Event::InstallUpdate => this.install_update(window, cx),
@@ -1932,6 +1975,7 @@ impl Launcher {
                 Some(BuiltinAction::Saved) => IconName::BookOpen,
                 Some(BuiltinAction::Todos) => IconName::CircleCheck,
                 Some(BuiltinAction::Ports) => IconName::Link,
+                Some(BuiltinAction::Proxy) => IconName::Globe,
                 Some(BuiltinAction::SoftwareUpdates | BuiltinAction::SoftwareUpdatesAll) => {
                     IconName::RefreshCw
                 }
@@ -2150,6 +2194,15 @@ impl Render for Launcher {
         self.sync_preview(window, cx);
         match self.active_view {
             ActiveView::Launcher => {}
+            ActiveView::Proxy => {
+                if let Some(panel) = &self.proxy.panel {
+                    return div()
+                        .size_full()
+                        .capture_key_down(cx.listener(Self::key_down))
+                        .child(panel.clone())
+                        .into_any_element();
+                }
+            }
             ActiveView::Settings => {
                 if let Some(settings) = &self.settings {
                     return div()
@@ -2266,16 +2319,6 @@ impl Render for Launcher {
         let theme = cx.theme();
         let input_focused =
             window.is_window_active() && self.input.focus_handle(cx).is_focused(window);
-        let modes = [
-            (Mode::Apps, IconName::AppWindow, "全部"),
-            (Mode::Files, IconName::FolderSearch, "文件"),
-            (Mode::Content, IconName::FileText, "内容"),
-            (Mode::Clipboard, IconName::Clipboard, "剪贴板"),
-            (Mode::Uninstall, IconName::Trash, "卸载"),
-            (Mode::System, IconName::Settings2, "系统"),
-            (Mode::Reminders, IconName::Clock, "提醒"),
-            (Mode::Monitor, IconName::Activity, "监控"),
-        ];
         div()
             .size_full()
             .flex()
@@ -2372,40 +2415,7 @@ impl Render for Launcher {
                         ),
                     ),
             )
-            .child(
-                div()
-                    .px_3()
-                    .py_2()
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .flex()
-                            .w_full()
-                            .gap_1()
-                            .justify_between()
-                            .children(modes.map(|(mode, icon, label)| {
-                                Button::new(label)
-                                    .icon(icon)
-                                    .label(label)
-                                    .ghost()
-                                    .small()
-                                    .text_color(theme.muted_foreground)
-                                    .when(self.query.mode == mode, |button| {
-                                        button.bg(theme.accent).text_color(theme.primary)
-                                    })
-                                    .on_click(cx.listener(move |this, _, window, cx| {
-                                        if mode == Mode::Reminders {
-                                            this.open_reminders("", window, cx);
-                                            return;
-                                        }
-                                        this.select_mode(mode, window, cx);
-                                    }))
-                            })),
-                    ),
-            )
+            .child(self.launcher_navigation(cx))
             .when(
                 matches!(self.query.mode, Mode::Files | Mode::Content),
                 |el| el.child(self.scope_bar(cx)),

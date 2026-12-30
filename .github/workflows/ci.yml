@@ -14,4 +14,9 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked --all-targets
-      - run: cargo build --locked
+      - name: Bundle and verify the macOS app with Concord
+        run: bash scripts/bundle-macos.sh --debug
+      - name: Exercise Concord against loopback fixtures
+        run: |
+          cargo test --locked --lib proxy:: -- --ignored --skip can_read_current_network_services
+          cargo test --locked --bin starter ui::proxy_panel -- --ignored

@@ -16,6 +16,22 @@ pub struct Application {
 pub struct Catalog {
     pub apps: Vec<Application>,
     pub warnings: Vec<String>,
+    // Finder and the launcher use the visible path. Process-based features
+    // need the physical bundle path already resolved during discovery.
+    resolved: std::collections::HashMap<PathBuf, PathBuf>,
+}
+
+impl Catalog {
+    pub fn process_apps(&self) -> Vec<Application> {
+        let mut apps = self.apps.clone();
+        for app in &mut apps {
+            if let Some(path) = self.resolved.get(&app.path) {
+                app.aliases.push(app.path.to_string_lossy().into_owned());
+                app.path = path.clone();
+            }
+        }
+        apps
+    }
 }
 
 /// Bound recursion and never descend into application bundles or symbolic links.
@@ -52,6 +68,13 @@ fn visit(dir: &Path, depth: usize, seen: &mut HashSet<PathBuf>, catalog: &mut Ca
         let path = entry.path();
         if is_application(&path) {
             let key = path.canonicalize().unwrap_or_else(|_| path.clone());
+            if key != path
+                && key
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("app"))
+            {
+                catalog.resolved.insert(path.clone(), key.clone());
+            }
             if !seen.insert(key) {
                 continue;
             }
@@ -159,6 +182,23 @@ mod tests {
     use super::*;
     use crate::{config::Config, search};
     use std::collections::BTreeMap;
+
+    #[test]
+    fn linked_apps_keep_their_launcher_name_and_match_the_executable_path() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("Applications");
+        let bundle = dir.path().join("System/Actual.app");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(bundle.join("Contents")).unwrap();
+        let link = root.join("Browser.app");
+        std::os::unix::fs::symlink(&bundle, &link).unwrap();
+        let mut catalog = Catalog::default();
+        visit(&root, 0, &mut HashSet::new(), &mut catalog);
+        let apps = catalog.process_apps();
+        assert_eq!(apps[0].path, bundle.canonicalize().unwrap());
+        assert_eq!(apps[0].name, "Browser");
+        assert_eq!(catalog.apps[0].path, link);
+    }
 
     #[test]
     fn chinese_bundle_metadata_is_searchable_without_changing_identity() {

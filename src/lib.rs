@@ -10,6 +10,7 @@ pub mod monitor;
 pub mod opening;
 pub mod organizer;
 pub mod ports;
+pub mod proxy;
 pub mod reminders;
 pub mod search;
 pub mod software_updates;

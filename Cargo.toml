@@ -1,6 +1,6 @@
 [package]
 name = "starter"
-version = "0.11.0"
+version = "0.12.0"
 edition = "2024"
 description = "A keyboard-first desktop launcher for macOS"
 license = "MIT"
@@ -8,12 +8,13 @@ rust-version = "1.100"
 
 [dependencies]
 anyhow = "1"
+delin = { version = "=0.2.1", features = ["serde"] }
 async-channel = "2"
 dirs = "7"
 fastrand = "2"
 file_icon_provider = "1.0.2"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "tiff", "bmp", "gif", "webp", "pnm"] }
-chrono = { version = "0.4", default-features = false, features = ["clock"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
 regex = "1"
 global-hotkey = "0.9"
 grep-regex = "0.1"
@@ -29,6 +30,9 @@ open = "5"
 url = "2"
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
+serde-saphyr = { version = "3.2", default-features = false, features = ["deserialize", "serialize"] }
+ring = "0.17"
+zeroize = "1"
 strsim = "0.11"
 toml = "1.2"
 tray-icon = "0.26"
@@ -40,6 +44,9 @@ tempfile = "3"
 sysinfo = { version = "0.40.1", default-features = false, features = ["system", "disk", "network"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
+security-framework = "3.7"
+objc2-security = { version = "0.3", default-features = false, features = ["std", "Authorization"] }
+objc2-system-configuration = { version = "0.3", default-features = false, features = ["std", "SCPreferences", "SCNetworkConfiguration", "objc2-security"] }
 libc = "0.2"
 mach2 = "0.6"
 plist = "1"
@@ -48,7 +55,7 @@ version-compare = "0.2"
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSScreen", "NSWorkspace"] }
 objc2-image-io = { version = "0.3", default-features = false, features = ["std", "CGImageSource", "CGImageDestination", "objc2-core-graphics"] }
-objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFDictionary", "CFNumber", "CFString"] }
+objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFDictionary", "CFNumber", "CFString", "CFPropertyList", "CFError"] }
 objc2-io-kit = { version = "0.3", default-features = false, features = ["std", "libc"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSData", "NSDictionary", "NSString", "NSPropertyList", "NSError", "NSArray", "NSURL", "NSFileManager", "NSProcessInfo", "NSAppleEventDescriptor", "NSDate", "NSBundle", "objc2-core-services"] }
 objc2-user-notifications = { version = "0.3", default-features = false, features = ["std", "block2", "UNUserNotificationCenter", "UNNotificationContent", "UNNotificationRequest", "UNNotificationSound", "UNNotificationTrigger", "UNNotificationSettings"] }

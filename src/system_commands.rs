@@ -74,6 +74,7 @@ pub enum Action {
     Saved,
     Todos,
     Ports,
+    Proxy,
     Search(Mode),
     Preferences,
     Wallpapers,
@@ -130,6 +131,23 @@ const COMMANDS: &[Command] = &[
             "EADDRINUSE",
         ],
         action: Action::Ports,
+    },
+    Command {
+        id: "proxy",
+        shortcut: "/proxy",
+        title: "网络代理",
+        detail: "系统代理、应用代理、节点测速与订阅管理",
+        aliases: &[
+            "/代理",
+            "代理",
+            "proxy",
+            "Concord",
+            "Clash",
+            "节点",
+            "分流",
+            "应用代理",
+        ],
+        action: Action::Proxy,
     },
     Command {
         id: "software-updates",
@@ -408,6 +426,7 @@ pub fn candidates() -> &'static [Candidate] {
                         | Action::SoftwareUpdatesAll
                         | Action::Saved
                         | Action::Todos
+                        | Action::Proxy
                         | Action::Ports => Kind::SystemCommand,
                     },
                 }
@@ -458,6 +477,13 @@ pub fn parse(input: &str) -> Option<(Action, &str)> {
 /// Slash input searches only builtins, without ranking the installed app catalogue.
 /// A second slash or backslash in the first token identifies a path, not a command.
 pub fn palette(input: &str) -> Option<Vec<Candidate>> {
+    if let Some((Action::Proxy, tail)) = parse(input)
+        && !tail.is_empty()
+    {
+        let mut result = candidate(Action::Proxy)?.clone();
+        result.detail = "按 Enter 执行代理命令或查找节点".into();
+        return Some(vec![result]);
+    }
     let query = input.trim_start().strip_prefix('/')?.trim();
     let token = query.split_whitespace().next().unwrap_or_default();
     if token.contains(['/', '\\']) {
@@ -494,6 +520,8 @@ mod tests {
         }
         for (query, action) in [
             ("/mon", Action::Monitor),
+            ("/proxy on", Action::Proxy),
+            ("/代理 香港", Action::Proxy),
             ("/wallpaper", Action::Wallpapers),
             ("/wp", Action::Wallpapers),
             ("/壁纸", Action::Wallpapers),

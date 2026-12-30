@@ -25,6 +25,7 @@ pub enum Event {
     Preview(ThemeName),
     Close,
     OpenConfig,
+    OpenProxy,
     CheckUpdates,
     InstallUpdate,
     CancelUpdate,
@@ -79,6 +80,9 @@ pub struct Settings {
 impl EventEmitter<Event> for Settings {}
 
 impl Settings {
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        window.focus(&self.focus, cx);
+    }
     pub fn set_apps(&mut self, apps: Vec<Application>, cx: &mut Context<Self>) {
         self.apps = apps;
         cx.notify();
@@ -1350,6 +1354,17 @@ impl Render for Settings {
                                         cx.notify();
                                     }))
                             }))
+                            .child(
+                                Button::new("settings-proxy")
+                                    .icon(IconName::Globe)
+                                    .label("代理")
+                                    .ghost()
+                                    .small()
+                                    .w_full()
+                                    .justify_start()
+                                    .h(px(32.))
+                                    .on_click(cx.listener(|_, _, _, cx| cx.emit(Event::OpenProxy))),
+                            )
                             .child(div().flex_1())
                             .child(
                                 div()

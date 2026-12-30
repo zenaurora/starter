@@ -124,6 +124,62 @@ impl Launcher {
         cx.notify();
     }
 
+    /// The launcher and monitor preview share one row, including its hit targets.
+    pub(super) fn launcher_navigation(&self, cx: &Context<Self>) -> Div {
+        let theme = cx.theme();
+        let nav_button = |icon: IconName, label: &'static str| {
+            Button::new(label)
+                .icon(icon)
+                .label(label)
+                .ghost()
+                .small()
+                .text_color(theme.muted_foreground)
+        };
+        let modes = [
+            (Mode::Apps, IconName::AppWindow, "全部"),
+            (Mode::Files, IconName::FolderSearch, "文件"),
+            (Mode::Content, IconName::FileText, "内容"),
+            (Mode::Clipboard, IconName::Clipboard, "剪贴板"),
+            (Mode::Uninstall, IconName::Trash, "卸载"),
+            (Mode::System, IconName::Settings2, "系统"),
+            (Mode::Reminders, IconName::Clock, "提醒"),
+            (Mode::Monitor, IconName::Activity, "监控"),
+        ];
+        div()
+            .px_3()
+            .py_2()
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .gap_1()
+            .justify_between()
+            .children(modes.map(|(mode, icon, label)| {
+                nav_button(icon, label)
+                    .when(self.query.mode == mode, |button| {
+                        button.bg(theme.accent).text_color(theme.primary)
+                    })
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if mode == Mode::Reminders {
+                            this.open_reminders("", window, cx);
+                        } else {
+                            this.select_mode(mode, window, cx);
+                        }
+                    }))
+            }))
+            // Opening the panel through the menu action preserves the search on Esc.
+            .child(
+                nav_button(IconName::Globe, "代理")
+                    .tooltip("网络代理 · /proxy")
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.shell_event(
+                            ShellEvent::Proxy(platform::ProxyAction::Open),
+                            window,
+                            cx,
+                        );
+                    })),
+            )
+    }
+
     pub(super) fn select_mode(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
         let value = if matches!(mode, Mode::Files | Mode::Content) && self.query.has_scope() {
             format!("{}{}", mode.prefix(), self.query.text)

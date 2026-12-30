@@ -1,3 +1,8 @@
+#[path = "platform/proxy_menu.rs"]
+mod proxy_menu;
+pub use proxy_menu::Action as ProxyAction;
+use proxy_menu::ProxyMenu;
+
 use anyhow::{Result, bail};
 use async_channel::{Receiver, Sender};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState, hotkey::HotKey};
@@ -19,6 +24,7 @@ pub enum Event {
     Applications(Vec<String>),
     OpenSettings,
     OpenReminders,
+    Proxy(ProxyAction),
     NextWallpaper,
     OpenSystem,
     OpenConfig,
@@ -31,7 +37,9 @@ pub enum Event {
 pub struct Shell {
     manager: GlobalHotKeyManager,
     bindings: Vec<(HotKey, Action)>,
-    _tray: TrayIcon,
+    tray: TrayIcon,
+    tray_title: Option<String>,
+    proxy: ProxyMenu,
 }
 
 pub struct ShellSetup {
@@ -40,10 +48,21 @@ pub struct ShellSetup {
     pub hotkey_events: Receiver<u32>,
 }
 
+fn compact_rate(bytes: u64) -> String {
+    if bytes >= 1 << 30 {
+        format!("{:.1}G/s", bytes as f64 / (1u64 << 30) as f64)
+    } else if bytes >= 1 << 20 {
+        format!("{:.1}M/s", bytes as f64 / (1 << 20) as f64)
+    } else {
+        format!("{}K/s", bytes / 1024)
+    }
+}
+
 impl Shell {
     pub fn start(config: &Config, sender: Sender<Event>) -> Result<ShellSetup> {
         let manager = GlobalHotKeyManager::new()?;
         let menu = Menu::new();
+        let proxy = ProxyMenu::new()?;
         let items = [
             (MenuItem::new("打开 Starter", true, None), Event::Toggle),
             (MenuItem::new("快速提醒…", true, None), Event::OpenReminders),
@@ -65,6 +84,9 @@ impl Shell {
             (MenuItem::new("退出 Starter", true, None), Event::Quit),
         ];
         for (item, event) in &items {
+            if matches!(event, Event::NextWallpaper) {
+                menu.append(&proxy.root)?;
+            }
             if matches!(event, Event::Refresh) {
                 menu.append(&PredefinedMenuItem::separator())?;
             }
@@ -75,7 +97,9 @@ impl Shell {
             .map(|(item, event)| (item.id().clone(), event.clone()))
             .collect();
         MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
-            if let Some((_, action)) = mapping.iter().find(|(id, _)| *id == event.id) {
+            if let Some(action) = ProxyAction::from_menu(event.id.as_ref()) {
+                let _ = sender.try_send(Event::Proxy(action));
+            } else if let Some((_, action)) = mapping.iter().find(|(id, _)| *id == event.id) {
                 let _ = sender.try_send(action.clone());
             }
         }));
@@ -94,7 +118,9 @@ impl Shell {
         let mut shell = Self {
             manager,
             bindings: Vec::new(),
-            _tray: tray,
+            tray,
+            tray_title: None,
+            proxy,
         };
         let warning = shell.rebind(config).err().map(|e| {
             format!("全局快捷键绑定失败：{e:#}。请打开配置文件修改，或暂时停用占用快捷键的应用。")
@@ -115,6 +141,21 @@ impl Shell {
                 Action::NextWallpaper => Event::NextWallpaper,
                 Action::Applications(apps) => Event::Applications(apps.clone()),
             })
+    }
+
+    pub fn sync_proxy(&mut self, state: &starter::proxy::Snapshot) -> Result<()> {
+        self.proxy.sync(state)
+    }
+
+    /// Title changes cause the native status bar to reflow. Leave the
+    /// standard icon untouched while idle or when the option is off.
+    pub fn set_proxy_speed(&mut self, rate: Option<starter::proxy::Bytes>) {
+        let title =
+            rate.map(|rate| format!("↓{} ↑{}", compact_rate(rate.down), compact_rate(rate.up)));
+        if title != self.tray_title {
+            self.tray.set_title(title.as_deref());
+            self.tray_title = title;
+        }
     }
 
     pub fn rebind(&mut self, config: &Config) -> Result<()> {
@@ -234,4 +275,55 @@ pub fn show(window: &mut Window, cx: &mut App) {
         }
     }
     cx.activate(true);
+}
+
+/// Grow the proxy workspace around the current launcher's center. Resize both
+/// origin and size in the same AppKit operation, including on a second display.
+pub fn resize_centered(window: &Window, size: gpui::Size<gpui::Pixels>, cx: &App) {
+    use objc2::{msg_send, rc::Retained, runtime::AnyObject};
+    use objc2_foundation::NSRect;
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let Ok(handle) = HasWindowHandle::window_handle(window) else {
+        return;
+    };
+    let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+        return;
+    };
+    // SAFETY: GPUI owns the live NSView. Hold it through one foreground
+    // task, on the same thread, and resolve its window again at that time.
+    let Some(view) = (unsafe { Retained::retain(handle.ns_view.as_ptr().cast::<AnyObject>()) })
+    else {
+        return;
+    };
+    // AppKit fires the resize callback synchronously. During a GPUI window
+    // update the callback can't re-enter that window to change its viewport.
+    // Like GPUI's native resize(), defer the change to the next UI turn.
+    cx.foreground_executor()
+        .spawn(async move {
+            // SAFETY: NSView.window may be nil after closing. All AppKit calls
+            // and the release of the retained view run on the main thread.
+            unsafe {
+                let native: *mut AnyObject = msg_send![&*view, window];
+                let Some(native) = native.as_ref() else {
+                    return;
+                };
+                let mut frame: NSRect = msg_send![native, frame];
+                let width = f64::from(size.width.as_f32());
+                let height = f64::from(size.height.as_f32());
+                frame.origin.x = (frame.origin.x + (frame.size.width - width) / 2.).round();
+                frame.origin.y = (frame.origin.y + (frame.size.height - height) / 2.).round();
+                frame.size.width = width;
+                frame.size.height = height;
+                let screen: *mut AnyObject = msg_send![native, screen];
+                if let Some(screen) = screen.as_ref() {
+                    let visible: NSRect = msg_send![screen, visibleFrame];
+                    let max_x = visible.origin.x + (visible.size.width - width).max(0.);
+                    let max_y = visible.origin.y + (visible.size.height - height).max(0.);
+                    frame.origin.x = frame.origin.x.clamp(visible.origin.x, max_x);
+                    frame.origin.y = frame.origin.y.clamp(visible.origin.y, max_y);
+                }
+                let _: () = msg_send![native, setFrame: frame, display: true];
+            }
+        })
+        .detach();
 }

@@ -22,14 +22,17 @@ mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
 cp "target/$profile/starter" "$bundle/Contents/MacOS/starter"
 cp resources/macos/Info.plist "$bundle/Contents/Info.plist"
 cp resources/icons/Starter.icns "$bundle/Contents/Resources/Starter.icns"
+bash scripts/prepare-concord.sh "$(lipo -archs "$bundle/Contents/MacOS/starter")" "$bundle"
 
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString $version" "$bundle/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $build_number" "$bundle/Contents/Info.plist"
 
 if [[ -n "$signing_identity" ]]; then
-  codesign --force --deep --options runtime --timestamp --sign "$signing_identity" "$bundle"
+  codesign --force --options runtime --timestamp --sign "$signing_identity" "$bundle/Contents/Helpers/concord"
+  codesign --force --options runtime --timestamp --sign "$signing_identity" "$bundle"
 else
-  codesign --force --deep --sign - "$bundle"
+  codesign --force --sign - "$bundle/Contents/Helpers/concord"
+  codesign --force --sign - "$bundle"
 fi
 
 codesign --verify --deep --strict "$bundle"

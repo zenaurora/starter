@@ -38,6 +38,14 @@ fi
 STARTER_VERSION="$version" STARTER_BUILD="$build_number" \
   bash "$root/scripts/bundle-macos.sh" --release
 
+# Check both executables before labelling the disk image for this architecture.
+for executable in MacOS/starter Helpers/concord; do
+  if [[ "$(lipo -archs "$bundle/Contents/$executable")" != "$arch" ]]; then
+    echo "Expected $arch for $executable in Starter.app." >&2
+    exit 1
+  fi
+done
+
 staging="$(mktemp -d "${TMPDIR:-/tmp}/starter-dmg.XXXXXX")"
 cleanup() { rm -rf "$staging"; }
 trap cleanup EXIT

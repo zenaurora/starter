@@ -12,7 +12,7 @@ mod ui_test;
 mod worker;
 
 fn main() {
-    if starter::updates::run_helper() {
+    if starter::proxy::run_helper() || starter::updates::run_helper() {
         return;
     }
     desktop::run(

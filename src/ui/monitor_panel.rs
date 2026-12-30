@@ -451,6 +451,7 @@ impl Launcher {
                             this.copy_monitor_path(copy_path.clone(), cx)
                         })),
                 )
+                .children(self.monitor_proxy_button(target.path.as_deref(), cx))
                 .child(div().h(px(1.)).my_1().bg(theme.border));
             content = content.child(menu_section_label("进程控制", theme.muted_foreground));
             let can_quit = target

@@ -1,0 +1,30 @@
+# 示例使用本机占位端口。请先换成自己的节点，再在「订阅配置」导入。
+# 分流需要单独预览确认。系统设置和脚本不会从这里加载。
+
+proxies: [
+  { name: "香港 01", type: "http", server: "127.0.0.1", port: 28001 },
+  { name: "香港 02", type: "http", server: "127.0.0.1", port: 28002 },
+  { name: "美国 01", type: "http", server: "127.0.0.1", port: 28003 },
+  { name: "美国 02", type: "http", server: "127.0.0.1", port: 28004 },
+  { name: "日本 01", type: "http", server: "127.0.0.1", port: 28005 }
+]
+
+# 父组可以写在子组前面。每次连接只经过一个实际节点。
+proxy-groups: [
+  { name: "默认代理", type: "select", proxies: ["香港自动优选", "美国故障转移", "日本自动优选"] },
+  { name: "香港自动优选", type: "url-test", include-all: true, filter: "^香港", interval: 300 },
+  { name: "美国故障转移", type: "fallback", proxies: ["美国 01", "美国 02"], interval: 300 },
+  { name: "日本自动优选", type: "url-test", include-all: true, filter: "^日本", interval: 300 }
+]
+
+rule-providers: {
+  "办公服务": { type: "inline", behavior: "domain", payload: ["+.example.org", "docs.example.net"] }
+}
+
+rules: [
+  "GEOSITE,openai,美国故障转移",
+  "GEOSITE,steam,日本自动优选",
+  "RULE-SET,办公服务,默认代理",
+  "GEOIP,CN,DIRECT,no-resolve",
+  "MATCH,默认代理"
+]
