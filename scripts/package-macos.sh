@@ -6,10 +6,10 @@ cd "$root"
 
 arch="${1:-}"
 output_dir="${2:-dist}"
-case "$arch" in
-  arm64|x86_64) ;;
-  *) echo "Usage: $0 <arm64|x86_64> [output-directory]" >&2; exit 1 ;;
-esac
+if [[ "$arch" != arm64 ]]; then
+  echo "Usage: $0 arm64 [output-directory]" >&2
+  exit 1
+fi
 
 if [[ "$(uname -s)" != Darwin ]]; then
   echo "This script requires macOS." >&2

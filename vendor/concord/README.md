@@ -14,7 +14,7 @@
 
 ## 构建
 
-在对应架构的 macOS 上准备 Xcode Command Line Tools、Rust 1.100+ 和 CMake。从 Starter 仓库根目录运行 `bash scripts/bundle-macos.sh --debug` 或 `--release`。两种应用构建都使用优化过的独立内核。两个 Cargo 工作区各自使用自己的锁文件。单独构建内核和准备地理数据库用 `bash scripts/prepare-concord.sh`。
+在 Apple Silicon Mac 上准备 Xcode Command Line Tools、Rust 1.100+ 和 CMake。从 Starter 仓库根目录运行 `bash scripts/bundle-macos.sh --debug` 或 `--release`。两种应用构建都使用优化过的独立内核。两个 Cargo 工作区各自使用自己的锁文件。单独构建内核和准备地理数据库用 `bash scripts/prepare-concord.sh`。
 
 ## 修改源码
 

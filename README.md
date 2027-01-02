@@ -2,9 +2,9 @@
 
 Starter 是一个使用 Rust 和 GPU 原生渲染的桌面启动器。它常驻菜单栏，通过一个浮动窗口搜索应用、文件和系统操作；数据保存在本机，不使用云同步、分析服务或网页视图。
 
-**仅支持 macOS** · `Option+Space`
+**仅支持 Apple Silicon Mac（arm64）** · `Option+Space`
 
-[下载 Apple Silicon 版](https://github.com/zenaurora/starter/releases/download/v1.0.0/Starter-1.0.0-macos-arm64.dmg) · [下载 Intel 版](https://github.com/zenaurora/starter/releases/download/v1.0.0/Starter-1.0.0-macos-x86_64.dmg) · [Starter 1.0.0 更新说明](docs/releases/1.0.0.md)
+[下载 Apple Silicon 正式版](https://github.com/zenaurora/starter/releases/latest) · [Starter 1.0.0 更新说明](docs/releases/1.0.0.md)
 
 **从 0.12.0 升级前**，使用过钥匙串版代理库的用户请先在旧版导出完整代理备份。1.0 改用本地密钥，无法直接读取旧钥匙串加密的数据。详见[迁移和恢复说明](docs/proxy.md#数据和故障恢复)。
 
@@ -37,7 +37,7 @@ bash scripts/bundle-macos.sh --debug
 open target/debug/Starter.app
 ```
 
-开发运行需要 macOS。启动后按 `Option+Space` 呼出窗口。设置可通过齿轮按钮、`⌘,` 或托盘菜单打开。
+开发运行需要 Apple Silicon Mac 和 `aarch64-apple-darwin` Rust 工具链。启动后按 `Option+Space` 呼出窗口。设置可通过齿轮按钮、`⌘,` 或托盘菜单打开。
 
 输入 `/` 列出全部可用功能与系统命令，每行右侧显示命令写法。继续输入英文前缀或中文名称筛选，例如 `/mon`、`/待办`、`/发票`；`↑↓` 选择，`Enter` 进入，`Esc` 返回。列出命令不扫描文件或启动资源监控。
 
@@ -202,7 +202,7 @@ macOS 全屏窗口、焦点恢复和中文输入回归测试（需要辅助功�
 xcrun swift scripts/test-macos-fullscreen.swift --ime
 ```
 
-推送 `v*` 标签会触发 GitHub Actions，构建 macOS DMG 并创建 GitHub Release。默认构建 Apple Silicon 和 Intel 两种架构，`v0.12.0` 仅构建 Apple Silicon 版本。发布说明放在 `docs/releases/<version>.md`。
+推送 `v*` 标签会触发 GitHub Actions，构建 macOS DMG 并创建 GitHub Release。发布流程仅生成并上传 Apple Silicon（arm64）安装包。发布说明放在 `docs/releases/<version>.md`。
 
 其他开发文档包括[内嵌卸载终端教程](docs/从零读懂Starter内嵌卸载终端.md)和[早期优化记录](docs/优化路线.md)。
 

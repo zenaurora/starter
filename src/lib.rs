@@ -1,5 +1,5 @@
-#[cfg(not(target_os = "macos"))]
-compile_error!("Starter is available for macOS only.");
+#[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
+compile_error!("Starter requires macOS on Apple Silicon (arm64).");
 
 pub mod catalog;
 pub mod clipboard;

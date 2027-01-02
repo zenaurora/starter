@@ -10,13 +10,8 @@ permissions:
 
 jobs:
   macos:
-    name: macOS ${{ matrix.arch }}
-    runs-on: ${{ matrix.arch == 'arm64' && 'macos-15' || 'macos-15-intel' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        # Only this tag ships exclusively on Apple Silicon.
-        arch: ${{ fromJSON(github.ref_name == 'v0.12.0' && '["arm64"]' || '["arm64","x86_64"]') }}
+    name: macOS arm64
+    runs-on: macos-15
     env:
       CODESIGN_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
       APPLE_CERTIFICATE_P12_BASE64: ${{ secrets.APPLE_CERTIFICATE_P12_BASE64 }}
@@ -61,13 +56,13 @@ jobs:
           version="${GITHUB_REF_NAME#v}"
           test "$version" = "$(awk -F '"' '/^version = / { print $2; exit }' Cargo.toml)"
           test -s "docs/releases/$version.md"
-          STARTER_VERSION="$version" bash scripts/package-macos.sh "${{ matrix.arch }}" dist
+          STARTER_VERSION="$version" bash scripts/package-macos.sh arm64 dist
 
       - name: Upload macOS artifact
         uses: actions/upload-artifact@v4
         with:
-          name: Starter-macos-${{ matrix.arch }}
-          path: dist/Starter-*-macos-${{ matrix.arch }}.dmg
+          name: Starter-macos-arm64
+          path: dist/Starter-*-macos-arm64.dmg
           if-no-files-found: error
 
   publish:
@@ -81,20 +76,17 @@ jobs:
       - name: Download release artifacts
         uses: actions/download-artifact@v4
         with:
+          name: Starter-macos-arm64
           path: dist
-          merge-multiple: true
 
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           version="${GITHUB_REF_NAME#v}"
-          assets=(dist/*)
-          if [[ "$GITHUB_REF_NAME" == "v0.12.0" ]]; then
-            test "${#assets[@]}" -eq 1
-            test "${assets[0]}" = "dist/Starter-$version-macos-arm64.dmg"
-          fi
-          gh release create "$GITHUB_REF_NAME" "${assets[@]}" \
+          dmg="dist/Starter-$version-macos-arm64.dmg"
+          test -s "$dmg"
+          gh release create "$GITHUB_REF_NAME" "$dmg" \
             --verify-tag \
             --repo "$GITHUB_REPOSITORY" \
             --title "Starter $version" \

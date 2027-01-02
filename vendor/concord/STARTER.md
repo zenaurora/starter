@@ -16,7 +16,7 @@ Starter 于 2027-01-02 修改了 [Concord v0.1.1+3](https://github.com/concord-n
 
 ## 从应用内的源码重建
 
-在相同架构的 macOS 上安装 Xcode Command Line Tools、Rust 1.100 或更新版本和 CMake。将 `concord-source.tar.gz` 解压到空目录后执行以下命令。源码已包含修改、锁文件、构建脚本和专用的 `Info.plist`。
+在 Apple Silicon Mac 上安装 Xcode Command Line Tools、Rust 1.100 或更新版本和 CMake。将 `concord-source.tar.gz` 解压到空目录后执行以下命令。源码已包含修改、锁文件、构建脚本和专用的 `Info.plist`。
 
 ```sh
 cd concord

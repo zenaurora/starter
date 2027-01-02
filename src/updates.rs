@@ -173,12 +173,11 @@ fn select_asset<'a>(assets: &'a [Asset], version: &str, os: &str, arch: &str) ->
         Version::parse(version)?.to_string() == version,
         "版本号不规范"
     );
-    let (platform, extension) = match (os, arch) {
-        ("macos", "aarch64") => ("macos-arm64", "dmg"),
-        ("macos", "x86_64") => ("macos-x86_64", "dmg"),
-        _ => anyhow::bail!("暂不支持当前系统架构自动更新"),
-    };
-    let name = format!("Starter-{version}-{platform}.{extension}");
+    ensure!(
+        (os, arch) == ("macos", "aarch64"),
+        "自动更新仅支持 Apple Silicon Mac"
+    );
+    let name = format!("Starter-{version}-macos-arm64.dmg");
     let mut matches = assets.iter().filter(|asset| asset.name == name);
     let asset = matches
         .next()
@@ -363,7 +362,7 @@ mod tests {
             let arch = if arm { "aarch64" } else { "x86_64" };
             prop_assert_eq!(
                 select_asset(&files, &v, "macos", arch).is_ok(),
-                counts[usize::from(!arm)] == 1 && !wrong_url
+                arm && counts[0] == 1 && !wrong_url
             );
         }
 
@@ -394,17 +393,17 @@ mod tests {
     }
 
     #[test]
-    fn chooses_exact_macos_architecture() {
+    fn accepts_only_apple_silicon_packages() {
         let assets = vec![
             asset("0.4.0", "macos-arm64", "dmg", b"mac"),
             asset("0.4.0", "macos-x86_64", "dmg", b"intel"),
         ];
-        for (os, arch, index) in [("macos", "aarch64", 0), ("macos", "x86_64", 1)] {
-            assert_eq!(
-                select_asset(&assets, "0.4.0", os, arch).unwrap(),
-                &assets[index]
-            );
-        }
+        assert_eq!(
+            select_asset(&assets, "0.4.0", "macos", "aarch64").unwrap(),
+            &assets[0]
+        );
+        assert!(select_asset(&assets, "0.4.0", "macos", "x86_64").is_err());
+        assert!(select_asset(&assets[1..], "0.4.0", "macos", "aarch64").is_err());
         assert!(select_asset(&assets, "0.4.1", "macos", "aarch64").is_err());
         {
             let mut tampered = assets.clone();

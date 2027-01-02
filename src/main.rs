@@ -1,6 +1,3 @@
-#[cfg(not(target_os = "macos"))]
-compile_error!("Starter is available for macOS only.");
-
 mod appearance;
 mod desktop;
 mod icons;

@@ -7,8 +7,8 @@ case "${1:---release}" in
   --release) profile=release; build_args=(--locked --release) ;;
   *) echo "Usage: $0 [--debug|--release]" >&2; exit 1 ;;
 esac
-if [[ "$(uname -s)" != Darwin ]]; then
-  echo "This script requires macOS." >&2
+if [[ "$(uname -s)" != Darwin || "$(uname -m)" != arm64 ]]; then
+  echo "Starter requires macOS on Apple Silicon." >&2
   exit 1
 fi
 

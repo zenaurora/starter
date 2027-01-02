@@ -6,15 +6,16 @@ cd "$(dirname "$0")/.."
 root=$PWD
 version='v0.1.1.3'
 cache="target/concord/$version"
-case "${1:-$(uname -m)}" in
-  arm64|aarch64) arch=aarch64; macho=arm64 ;;
-  x86_64) arch=x86_64; macho=x86_64 ;;
-  *) echo "Unsupported Concord architecture: $1" >&2; exit 1 ;;
-esac
-if [[ "$(uname -s)" != Darwin || "$(uname -m)" != "$macho" ]]; then
-  echo "Build Concord on a matching macOS $macho runner." >&2
+requested_arch="${1:-$(uname -m)}"
+if [[ "$requested_arch" != arm64 && "$requested_arch" != aarch64 ]]; then
+  echo "Unsupported Concord architecture: $requested_arch" >&2
   exit 1
 fi
+if [[ "$(uname -s)" != Darwin || "$(uname -m)" != arm64 ]]; then
+  echo "Build Starter Concord on macOS with Apple Silicon." >&2
+  exit 1
+fi
+arch=aarch64
 
 mkdir -p "$cache"
 staging=$(mktemp -d "$cache/.prepare.XXXXXX")
@@ -38,8 +39,8 @@ rsync -rlpc --delete "$staging/concord/" target/concord-src/
   bash target/concord-src/build-starter.sh
 )
 helper=target/concord-build/release/concord
-if [[ "$(lipo -archs "$helper")" != "$macho" ]]; then
-  echo "Concord architecture mismatch, expected $macho." >&2
+if [[ "$(lipo -archs "$helper")" != arm64 ]]; then
+  echo "Concord architecture mismatch, expected arm64." >&2
   exit 1
 fi
 install -m 755 "$helper" "$staging/starter-concord"
