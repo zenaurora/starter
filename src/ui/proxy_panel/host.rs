@@ -17,10 +17,32 @@ pub(in crate::ui) struct Host {
     pub(in crate::ui) panel: Option<Entity<Panel>>,
     subscription: Option<Subscription>,
     previous: ActiveView,
-    original_size: Option<Size<Pixels>>,
 }
 
 impl Launcher {
+    pub(in crate::ui) fn proxy_header_status(&self) -> (Run, String) {
+        let state = &self.proxy.state;
+        let run = state.run;
+        let mode = state.prefs.mode.label();
+        let node = state
+            .prefs
+            .selected
+            .as_deref()
+            .and_then(|id| state.nodes.iter().find(|n| n.id == id))
+            .map(|n| n.name.as_str());
+        let tooltip = match run {
+            Run::Off => "网络代理（已关闭） · /proxy".into(),
+            Run::Local => match node {
+                Some(name) => format!("本地代理 · {mode}模式 · {name}"),
+                None => format!("本地代理 · {mode}模式"),
+            },
+            Run::System => match node {
+                Some(name) => format!("系统代理运行中 · {mode}模式 · {name}"),
+                None => format!("系统代理运行中 · {mode}模式"),
+            },
+        };
+        (run, tooltip)
+    }
     /// Capture the bundle from the sampled row. The monitor may reorder
     /// or remove a process while its menu is open.
     pub(in crate::ui) fn monitor_proxy_button(
@@ -199,6 +221,15 @@ impl Launcher {
                 && self.proxy.state.nodes.is_empty()
         {
             self.open_proxy(page, query, window, cx);
+        } else if let Some(command) = &command {
+            self.status = match command {
+                Command::Run(Run::System) => "已开启系统代理".into(),
+                Command::Run(Run::Local) => "已开启本地代理".into(),
+                Command::Run(Run::Off) => "已关闭代理".into(),
+                Command::Mode(mode) => format!("已切换代理模式：{}", mode.label()),
+                _ => self.status.clone(),
+            };
+            cx.notify();
         }
         if let Some(command) = command {
             self.send_proxy(command, window, cx);
@@ -220,23 +251,12 @@ impl Launcher {
         self.visible = true;
         if self.active_view != ActiveView::Proxy {
             self.proxy.previous = self.active_view;
-            if self.shell.is_some() {
-                self.proxy.original_size = Some(window.bounds().size);
-                let available = window
-                    .display(cx)
-                    .map(|d| d.visible_bounds().size)
-                    .unwrap_or(size(px(980.), px(710.)));
-                let target = size(
-                    (available.width - px(32.)).clamp(px(720.), px(960.)),
-                    (available.height - px(36.)).clamp(px(560.), px(660.)),
-                );
-                platform::resize_centered(window, target, cx);
-            }
         }
+        self.active_view = ActiveView::Proxy;
+        self.sync_window_size(window, cx);
         if self.shell.is_some() {
             platform::show(window, cx);
         }
-        self.active_view = ActiveView::Proxy;
         if let Some(panel) = &self.proxy.panel {
             panel.update(cx, |p, cx| p.open(page, query, window, cx));
         } else {
@@ -266,26 +286,13 @@ impl Launcher {
         if let Some(controller) = &self.proxy.controller {
             let _ = controller.send(Command::WatchConnections(false));
         }
-        if let Some(size) = self.proxy.original_size.take() {
-            platform::resize_centered(window, size, cx);
-        }
         self.active_view = self.proxy.previous;
-        match self.active_view {
-            ActiveView::Settings if let Some(settings) = &self.settings => {
-                settings.update(cx, |s, cx| s.focus(window, cx))
-            }
-            ActiveView::Workbench if let Some(panel) = &self.workbench => {
-                panel.update(cx, |p, cx| p.focus(window, cx))
-            }
-            ActiveView::SoftwareUpdates if let Some(panel) = &self.software_panel => {
-                panel.update(cx, |p, cx| p.focus(window, cx))
-            }
-            _ => {
-                self.return_to_launcher_view();
-                self.input.update(cx, |input, cx| input.focus(window, cx));
-                self.search(cx);
-            }
+        if self.active_view == ActiveView::Launcher {
+            self.return_to_launcher_view();
+            self.search(cx);
         }
+        self.sync_window_size(window, cx);
+        self.focus_active_view(window, cx);
         cx.notify();
     }
 }

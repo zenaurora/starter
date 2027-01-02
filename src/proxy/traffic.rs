@@ -57,21 +57,36 @@ pub struct Day {
 
 impl Day {
     pub fn node_rows(&self) -> Vec<(String, Bytes)> {
-        let mut counts = HashMap::new();
+        // BTreeMap visits IDs in order. For a given name the longest shared
+        // prefix occurs between neighbors. Keep six characters unless more
+        // are needed to distinguish nodes from different subscriptions.
+        let mut widths = HashMap::<&str, (&str, usize)>::new();
         for id in self.nodes.keys() {
-            *counts.entry(self.labels.get(id).unwrap_or(id)).or_insert(0) += 1;
+            let name = self.labels.get(id).unwrap_or(id);
+            let suffix = id.strip_prefix("n-").unwrap_or(id);
+            if let Some((previous, width)) = widths.get_mut(name.as_str()) {
+                let shared = previous
+                    .chars()
+                    .zip(suffix.chars())
+                    .take_while(|(a, b)| a == b)
+                    .count();
+                *width = (*width).max(6).max(shared + 1);
+                *previous = suffix;
+            } else {
+                widths.insert(name, (suffix, 0));
+            }
         }
         self.nodes
             .iter()
             .map(|(id, bytes)| {
                 let name = self.labels.get(id).unwrap_or(id);
-                let label = if counts.get(name).copied().unwrap_or(0) > 1 && id.starts_with("n-") {
-                    format!(
+                let width = widths[name.as_str()].1;
+                let label = match id.strip_prefix("n-") {
+                    Some(suffix) if width > 0 => format!(
                         "{name} · {}",
-                        id.chars().skip(2).take(6).collect::<String>()
-                    )
-                } else {
-                    name.clone()
+                        suffix.chars().take(width).collect::<String>()
+                    ),
+                    _ => name.clone(),
                 };
                 (label, *bytes)
             })
@@ -174,7 +189,11 @@ impl Traffic {
         let mut total = Day::default();
         for day in self.days.range(date..).map(|(_, d)| d) {
             total.bytes += day.bytes;
-            total.labels.extend(day.labels.clone());
+            total.labels.extend(
+                day.labels
+                    .iter()
+                    .map(|(id, name)| (id.clone(), name.clone())),
+            );
             for (name, bytes) in &day.apps {
                 *total.apps.entry(name.clone()).or_default() += *bytes;
             }
@@ -288,6 +307,16 @@ impl Meter {
         Ok(())
     }
 
+    pub fn activity(&mut self, core: &Core, live: bool) {
+        let (journal, connections) = core.observations(live);
+        self.current.journal = journal;
+        if let Some(mut connections) = connections {
+            connections.sort_unstable_by_key(|c| std::cmp::Reverse(c.start));
+            self.current.connections = connections;
+        }
+        self.publish();
+    }
+
     pub fn sample(
         &mut self,
         core: &mut Core,
@@ -321,7 +350,6 @@ impl Meter {
             connections.sort_unstable_by_key(|c| std::cmp::Reverse(c.start));
             self.current.connections = connections;
         }
-        self.current.journal = core.journal()?;
         if self.saved.elapsed() >= Duration::from_secs(30) {
             self.flush(vault)?;
         }
@@ -334,10 +362,10 @@ impl Meter {
         if batch.id == 0 || self.last_id == Some(batch.id) {
             return delta;
         }
-        let labels: HashMap<_, _> = data
-            .endpoints()
-            .map(|node| (node.id.as_str(), node.name.as_str()))
-            .collect();
+        let mut labels = HashMap::new();
+        if batch.entries.iter().any(|entry| !entry.direct) {
+            labels.extend(data.endpoints().map(|n| (n.id.as_str(), &n.name)));
+        }
         for entry in batch.entries {
             let date = DateTime::from_timestamp_millis(entry.slot)
                 .map(|dt| dt.with_timezone(&Local).date_naive())
@@ -385,6 +413,66 @@ impl Meter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn distinct_nodes_with_the_same_short_id_stay_distinguishable(
+            prefix in "[a-f0-9]{6,11}", label in "[a-zA-Z 香港]{1,12}"
+        ) {
+            let mut day = Day::default();
+            for suffix in ["0", "1"] {
+                let id = format!("n-{prefix}{suffix}");
+                day.nodes.insert(id.clone(), Bytes::default());
+                day.labels.insert(id, label.clone());
+            }
+            let rows = day.node_rows();
+            prop_assert_ne!(&rows[0].0, &rows[1].0);
+        }
+
+        #[test]
+        fn immediate_replays_preserve_saturated_app_node_day_and_session_totals(
+            inputs in prop::collection::vec((0u8..4, any::<bool>(), any::<u64>(), any::<u64>()), 1..30)
+        ) {
+            let mut meter = Meter::new(async_channel::bounded(1).0);
+            let now = Local::now();
+            let mut total = (0u128, 0u128);
+            for (i, (days, direct, up, down)) in inputs.into_iter().enumerate() {
+                let make = || Batch {
+                    id: i as u64 + 1,
+                    entries: vec![Entry {
+                        slot: (now - Days::new(u64::from(days))).timestamp_millis(),
+                        app: format!("App{}", i % 3),
+                        node: String::new(),
+                        direct,
+                        up,
+                        down,
+                    }],
+                };
+                let data = Library::default();
+                meter.record(make(), &data);
+                prop_assert_eq!(meter.record(make(), &data), Bytes::default());
+                total.0 += u128::from(up);
+                total.1 += u128::from(down);
+            }
+            let all = meter.current.since(now.date_naive() - Days::new(4));
+            let bounded = |n: u128| n.min(u128::from(u64::MAX)) as u64;
+            let expected = Bytes {
+                up: bounded(total.0),
+                down: bounded(total.1),
+            };
+            prop_assert_eq!(meter.current.session, expected);
+            prop_assert_eq!(all.bytes, expected);
+            for entries in [&all.apps, &all.nodes] {
+                let mut sum = Bytes::default();
+                for b in entries.values() {
+                    sum += *b;
+                }
+                prop_assert_eq!(sum, expected);
+            }
+        }
+    }
 
     #[test]
     fn two_providers_with_same_name_still_have_separate_totals() {

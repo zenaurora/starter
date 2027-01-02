@@ -96,6 +96,18 @@ pub(super) enum Event {
 }
 impl EventEmitter<Event> for SoftwarePanel {}
 impl SoftwarePanel {
+    pub(super) fn is_running(&self) -> bool {
+        self.running
+    }
+
+    pub(super) fn available_count(&self) -> usize {
+        self.snapshot
+            .items
+            .iter()
+            .filter(|item| item.state == UpdateState::Available)
+            .count()
+    }
+
     pub(super) fn new(
         theme: ThemeName,
         inventory: Arc<Inventory>,
@@ -644,13 +656,15 @@ impl SoftwarePanel {
         }
         entries.push(PopupMenuItem::separator());
         let name = item.name.clone();
-        entries.push(self.menu_item("拷贝名称", cx, move |this, window, cx| {
+        entries.push(self.menu_item("复制名称", cx, move |this, window, cx| {
             cx.write_to_clipboard(ClipboardItem::new_string(name.clone()));
+            this.feedback = "已复制名称".into();
             this.close_menu(window, cx);
         }));
         if let Some(path) = item.path.clone() {
-            entries.push(self.menu_item("拷贝路径", cx, move |this, window, cx| {
+            entries.push(self.menu_item("复制路径", cx, move |this, window, cx| {
                 cx.write_to_clipboard(ClipboardItem::new_string(path.display().to_string()));
+                this.feedback = "已复制路径".into();
                 this.close_menu(window, cx);
             }));
         }
@@ -689,7 +703,7 @@ impl SoftwarePanel {
                 IconName::Pin
             } else if label.contains("访达") {
                 IconName::FolderOpen
-            } else if label.contains("拷贝") {
+            } else if label.contains("复制") {
                 IconName::Copy
             } else if label.contains("选择") || label.contains("多选") {
                 IconName::Check
@@ -804,6 +818,21 @@ impl SoftwarePanel {
                 )
                 .into_any_element(),
         };
+        let icon = if checked {
+            div()
+                .size(px(ICON_WIDTH))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    Icon::new(IconName::CircleCheck)
+                        .with_size(px(18.))
+                        .text_color(theme.primary),
+                )
+                .into_any_element()
+        } else {
+            icon
+        };
         div()
             .id(("software-row", index))
             .test_support()
@@ -819,7 +848,12 @@ impl SoftwarePanel {
                     .flex()
                     .items_center()
                     .gap(px(COLUMN_GAP))
-                    .when(self.selected == index || checked, |r| r.bg(theme.accent))
+                    .when(checked, |r| {
+                        r.bg(theme.primary.opacity(0.14))
+                            .border_1()
+                            .border_color(theme.primary.opacity(0.55))
+                    })
+                    .when(!checked && self.selected == index, |r| r.bg(theme.accent))
                     .hover(|r| r.bg(theme.accent))
                     .on_mouse_down(
                         MouseButton::Left,
@@ -1037,7 +1071,7 @@ impl SoftwarePanel {
                 .when(self.terminal.is_some(), |r| {
                     r.child(
                         Button::new("copy-software-output")
-                            .label("拷贝输出")
+                            .label("复制输出")
                             .small()
                             .ghost()
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -1234,6 +1268,43 @@ impl Render for SoftwarePanel {
                         )
                     }),
             )
+            .when(self.running && !self.show_task, |b| {
+                b.child(
+                    div()
+                        .mx_5()
+                        .mb_1()
+                        .px_3()
+                        .py_1p5()
+                        .rounded_lg()
+                        .bg(theme.accent)
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .text_size(px(12.))
+                                .text_color(theme.primary)
+                                .child(div().size(px(6.)).rounded_full().bg(theme.primary))
+                                .child("软件更新正在后台执行，完成后将自动刷新清单"),
+                        )
+                        .child(
+                            Button::new("view-running-software-task")
+                                .label("查看进度")
+                                .small()
+                                .ghost()
+                                .text_color(theme.primary)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.show_task = true;
+                                    this.focus(window, cx);
+                                    cx.notify();
+                                })),
+                        ),
+                )
+            })
             .child(
                 div()
                     .flex_shrink_0()
@@ -1359,13 +1430,20 @@ impl Render for SoftwarePanel {
             );
         }
         if !self.feedback.is_empty() {
+            let is_error = ["失败", "无法", "未能", "错误"]
+                .iter()
+                .any(|needle| self.feedback.contains(needle));
             body = body.child(
                 div()
                     .flex_shrink_0()
                     .px_5()
                     .py_1()
                     .text_size(px(11.))
-                    .text_color(theme.muted_foreground)
+                    .text_color(if is_error {
+                        theme.danger
+                    } else {
+                        theme.muted_foreground
+                    })
                     .truncate()
                     .child(self.feedback.clone()),
             );
@@ -1464,7 +1542,7 @@ mod tests {
                     ThemeName::Catppuccin,
                     Arc::default(),
                     vec![],
-                    Icons::new().0,
+                    Icons::offline(),
                     window,
                     cx,
                 )
@@ -1483,46 +1561,38 @@ mod tests {
         item.source = Source::Application;
         item.action = Action::OpenApp("/Applications/Cursor.app".into());
         let item = Arc::new(item);
-        cx.update_window(handle.into(), |_, window, cx| {
-            panel.update(cx, |panel, cx| {
-                panel.open_menu(item.clone(), point(px(20.), px(20.)), window, cx);
-            });
-            window.render_frame(cx);
-            assert!(window.find_by_label("打开应用检查更新").visible());
-            panel.update(cx, |panel, cx| {
-                let mut opened = false;
-                panel.activate_using(item.clone(), window, cx, |path| {
-                    assert_eq!(path, std::path::Path::new("/Applications/Cursor.app"));
-                    opened = true;
-                    Ok(())
+        // Successful launches hand off exactly once. Failed launches keep
+        // focus and explain the failure. Both paths dismiss any open menu.
+        let mut successes = 0;
+        for (from_menu, success) in [(true, true), (false, false), (false, true), (true, false)] {
+            cx.update_window(handle.into(), |_, window, cx| {
+                if from_menu {
+                    panel.update(cx, |panel, cx| {
+                        panel.open_menu(item.clone(), point(px(20.), px(20.)), window, cx);
+                    });
+                    window.render_frame(cx);
+                    assert!(window.find_by_label("打开应用检查更新").visible());
+                }
+                panel.update(cx, |panel, cx| {
+                    let mut opened = false;
+                    panel.activate_using(item.clone(), window, cx, |path| {
+                        assert_eq!(path, std::path::Path::new("/Applications/Cursor.app"));
+                        opened = true;
+                        anyhow::ensure!(success, "fixture launch error");
+                        Ok(())
+                    });
+                    assert!(opened && panel.menu.is_none() && panel._menu.is_none());
+                    assert!(panel.feedback.contains("Cursor"));
+                    assert_eq!(panel.feedback.contains("检查更新"), success);
+                    assert_eq!(panel.feedback.contains("fixture launch error"), !success);
+                    assert!(panel.input.read(cx).focus_handle(cx).is_focused(window));
+                    assert!(panel.terminal.is_none() && !panel.running);
                 });
-                assert!(opened, "the selected application must be opened");
-                assert!(panel.menu.is_none());
-                assert!(
-                    panel.feedback.contains("Cursor") && panel.feedback.contains("检查更新"),
-                    "opening the app must explain the remaining update step: {:?}",
-                    panel.feedback
-                );
-                assert!(panel.terminal.is_none() && !panel.running);
-            });
-        })
-        .unwrap();
-        assert_eq!(handoffs.load(Ordering::Relaxed), 1);
-        cx.update_window(handle.into(), |_, window, cx| {
-            panel.update(cx, |panel, cx| {
-                panel.activate_using(item.clone(), window, cx, |_| {
-                    anyhow::bail!("fixture launch error")
-                });
-                assert!(panel.feedback.contains("fixture launch error"));
-                assert!(panel.input.read(cx).focus_handle(cx).is_focused(window));
-            });
-        })
-        .unwrap();
-        assert_eq!(
-            handoffs.load(Ordering::Relaxed),
-            1,
-            "failed launches stay visible"
-        );
+            })
+            .unwrap();
+            successes += usize::from(success);
+            assert_eq!(handoffs.load(Ordering::Relaxed), successes);
+        }
 
         // Exercise a real menu activation and its subsequent DismissEvent, without opening an OS app.
         let url = "macappstore://showUpdatesPage";
@@ -1539,7 +1609,7 @@ mod tests {
         })
         .unwrap();
         assert_eq!(cx.opened_url().as_deref(), Some(url));
-        assert_eq!(handoffs.load(Ordering::Relaxed), 2);
+        assert_eq!(handoffs.load(Ordering::Relaxed), successes + 1);
     }
     #[gpui::test]
     fn application_rows_switch_from_fallback_to_shared_bundle_icons(cx: &mut TestAppContext) {
@@ -1553,7 +1623,7 @@ mod tests {
             PathBuf::from("/Applications/Missing.app"),
             PathBuf::from("/opt/homebrew/Cellar/tool/1"),
         ];
-        let mut icons = Icons::new().0;
+        let mut icons = Icons::offline();
         for path in &paths {
             icons.insert(Loaded {
                 path: path.clone(),
@@ -1625,7 +1695,7 @@ mod tests {
                     ThemeName::Catppuccin,
                     Arc::default(),
                     vec![],
-                    Icons::new().0,
+                    Icons::offline(),
                     window,
                     cx,
                 );
@@ -1734,7 +1804,7 @@ mod tests {
                     ThemeName::Catppuccin,
                     Arc::default(),
                     vec![],
-                    Icons::new().0,
+                    Icons::offline(),
                     window,
                     cx,
                 );
@@ -1798,7 +1868,7 @@ mod tests {
                     ThemeName::Catppuccin,
                     Arc::default(),
                     vec![],
-                    Icons::new().0,
+                    Icons::offline(),
                     window,
                     cx,
                 );

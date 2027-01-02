@@ -3,6 +3,25 @@
 use super::*;
 use std::{collections::HashMap, path::Path};
 
+/// Keep the exit while switching between modes in the editor. A direct rule
+/// never persists that exit, so it cannot pin a node against deletion.
+#[derive(Default)]
+pub(super) struct Draft {
+    mode: Option<AppMode>,
+    show_port: bool,
+    pub(super) node: Option<String>,
+}
+
+impl Draft {
+    pub(super) fn uses_proxy(&self) -> bool {
+        matches!(self.mode, Some(AppMode::Smart | AppMode::Proxy))
+    }
+    fn target(&self) -> Target {
+        self.mode
+            .map_or(Target::Reject, |mode| mode.target(self.node.clone()))
+    }
+}
+
 impl Panel {
     pub(super) fn assignment(&self, path: &Path) -> Option<&AppRule> {
         self.state.prefs.rules.iter().find(|r| r.path == path)
@@ -12,27 +31,60 @@ impl Panel {
         self.error = None;
         self.notice = None;
         self.app_query = self.search.read(cx).value().to_string();
-        let port = self
-            .assignment(&path)
-            .and_then(|r| r.port)
-            .map(|p| p.to_string())
-            .unwrap_or_default();
+        self.confirm = None;
+        let binding = self.assignment(&path);
+        let port = binding.and_then(|rule| rule.port);
+        let target = binding.map_or(&Target::Smart, |r| &r.target);
+        self.app_draft = Draft {
+            show_port: port.is_some(),
+            mode: target.app_mode(),
+            node: target.fixed_id().map(str::to_owned),
+        };
+        let port = port.map(|n| n.to_string()).unwrap_or_default();
         self.value.update(cx, |field, cx| {
-            field.set_placeholder("可选", window, cx);
+            field.set_placeholder("自动识别", window, cx);
             field.set_value(port, window, cx);
         });
         self.step = Step::Assign(path);
         self.reset_search(String::new(), window, cx);
+        if let Some(id) = &self.app_draft.node
+            && let Some(row) = self
+                .rows
+                .iter()
+                .position(|&i| self.state.nodes[i].id == *id)
+        {
+            self.cursor = row;
+            self.scroll.scroll_to_item(row, ScrollStrategy::Nearest);
+        }
     }
 
-    pub(super) fn save_app(&mut self, path: PathBuf, target: Target, cx: &mut Context<Self>) {
-        if self.saving || self.state.busy {
+    pub(super) fn choose_app_exit(&mut self, id: Option<String>, cx: &mut Context<Self>) {
+        if !self.app_draft.uses_proxy() || self.saving {
             return;
         }
-        let mut rule = AppRule::new(path, target);
+        self.confirm = None;
+        self.error = None;
+        self.app_draft.node = id;
+        cx.notify();
+    }
+
+    pub(super) fn save_app(&mut self, cx: &mut Context<Self>) {
+        if self.saving || self.state.busy || self.confirm.is_some() {
+            return;
+        }
+        let Step::Assign(path) = &self.step else {
+            return;
+        };
+        let mut rule = AppRule::new(path.clone(), self.app_draft.target());
+        if let Some(id) = rule.target.fixed_id()
+            && !self.state.nodes.iter().any(|node| node.id == id)
+        {
+            self.fail("所选出口已被移除，请重新选择", cx);
+            return;
+        }
         rule.paused = self.assignment(&rule.path).is_some_and(|r| r.paused);
         let text = self.value.read(cx).value();
-        if !text.trim().is_empty() {
+        if self.app_draft.show_port && !text.trim().is_empty() {
             let Some(port) = text.trim().parse::<u16>().ok().filter(|p| *p >= 1024) else {
                 self.fail("请输入 1024 到 65535 之间的专用端口，或留空", cx);
                 return;
@@ -58,9 +110,14 @@ impl Panel {
             .map(|rule| {
                 matches(&rule.path.to_string_lossy())
                     || matches(self.state.target_label(&rule.target))
+                    || rule.target.app_mode().is_some_and(|m| matches(m.label()))
                     || rule.port.is_some_and(|port| matches(&port.to_string()))
             })
             .collect();
+        let default = &self.state.prefs.unmatched;
+        let default_matches = matches("默认")
+            || matches(self.state.target_label(default))
+            || default.app_mode().is_some_and(|mode| matches(mode.label()));
         let mut available = Vec::new();
         for (i, app) in self.apps.iter().enumerate() {
             let hit = matches(&app.name)
@@ -68,7 +125,7 @@ impl Panel {
                 || matches(&app.path.to_string_lossy());
             if let Some(&idx) = pinned.get(app.path.as_path()) {
                 visible[idx] |= hit;
-            } else if hit && !self.configured_only {
+            } else if !self.configured_only && (hit || default_matches) {
                 available.push(i + rules.len());
             }
         }
@@ -118,11 +175,11 @@ impl Panel {
     pub(super) fn app_status(&self, compact: bool, cx: &Context<Self>) -> Div {
         let hint = match (self.state.prefs.mode, self.state.run) {
             (Mode::Global | Mode::Direct, _) => "切回规则模式后，应用代理才会生效",
-            (_, Run::Off) => "代理已关闭，仍可为应用指定出口",
+            (_, Run::Off) => "代理已关闭，可先设置分流",
             (_, Run::Local) if compact => "仅本地代理，需在应用中接入",
             (_, Run::Local) => "仅本地代理，请在应用中设置 HTTP 或 SOCKS5 代理",
-            (_, Run::System) if compact => "应用代理优先于网络规则",
-            _ => "应用代理优先于网络规则，仅影响接入代理的新连接",
+            (_, Run::System) if compact => "单独设置优先于网络规则",
+            _ => "单独设置优先，其他应用按网络规则和默认策略分流",
         };
         div()
             .flex()
@@ -131,7 +188,7 @@ impl Panel {
             .justify_between()
             .gap_3()
             .pb_3()
-            .child(muted(hint, cx).flex_shrink_0())
+            .child(muted(hint, cx).min_w_0().truncate())
             .child(self.default_target(cx))
     }
 
@@ -198,9 +255,15 @@ impl Panel {
             || self.apps[index - self.state.prefs.rules.len()].name.clone(),
             AppRule::name,
         );
-        let target = rule
-            .as_ref()
-            .map(|r| self.state.target_label(&r.target).to_owned());
+        let default = &self.state.prefs.unmatched;
+        let target = rule.as_ref().map_or(default, |r| &r.target);
+        let mode = target.app_mode();
+        let label = mode.map_or("拦截", AppMode::label);
+        let subtitle = match target {
+            Target::Smart | Target::Selected => Some("跟随当前节点"),
+            Target::SmartNode(_) | Target::Node(_) => Some(self.state.target_label(target)),
+            _ => None,
+        };
         let paused = rule.as_ref().is_some_and(|r| r.paused);
         let icon = self
             .icons
@@ -239,21 +302,28 @@ impl Panel {
                     .cursor_pointer()
                     .child(icon)
                     .child(lists::two_lines(name, path.display().to_string(), cx))
-                    .when(rule.is_none(), |d| d.child(muted("选择出口", cx)))
                     .when(paused, |d| d.child(muted("已暂停", cx)))
-                    .when_some(target, |d, target| {
-                        d.child(
-                            div()
-                                .max_w(px(180.))
-                                .truncate()
-                                .text_color(if paused {
-                                    theme.muted_foreground
-                                } else {
-                                    theme.primary
-                                })
-                                .child(target),
-                        )
-                    })
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .items_end()
+                            .gap(px(2.))
+                            .max_w(px(170.))
+                            .text_color(if paused || rule.is_none() {
+                                theme.muted_foreground
+                            } else {
+                                theme.primary
+                            })
+                            .child(if rule.is_none() {
+                                format!("默认 · {label}")
+                            } else {
+                                label.to_owned()
+                            })
+                            .when_some(subtitle, |d, sub| {
+                                d.child(muted(sub.to_owned(), cx).max_w(px(170.)).truncate())
+                            }),
+                    )
                     .child(
                         Icon::new(IconName::ChevronRight)
                             .with_size(px(14.))
@@ -329,10 +399,14 @@ impl Panel {
         let theme = cx.theme();
         let name = path.file_stem().unwrap_or_default().to_string_lossy();
         let binding = self.assignment(path);
-        let status = match binding {
-            Some(rule) if rule.paused => "已暂停，修改后保持暂停".to_owned(),
-            Some(rule) => format!("已指定 {}", self.state.target_label(&rule.target)),
-            None => "选择下方出口后自动保存".to_owned(),
+        let status = if binding.is_some_and(|r| r.paused) {
+            "此策略已暂停，保存后仍会保持暂停"
+        } else if self.state.prefs.mode != Mode::Rule {
+            "切回规则模式后生效"
+        } else if binding.is_some() {
+            "已单独设置，优先于网络规则"
+        } else {
+            "保存后将单独为这个应用分流"
         };
         let confirming = self.confirm.as_deref() == Some("remove-app");
         let busy = self.saving || self.state.busy;
@@ -341,7 +415,7 @@ impl Panel {
             .items_center()
             .gap_2()
             .child(self.back_button(cx))
-            .child(lists::two_lines(name.into_owned(), status, cx))
+            .child(lists::two_lines(name.into_owned(), status.to_owned(), cx))
             .when(binding.is_some(), |d| {
                 d.child(
                     Button::new("remove-app")
@@ -349,10 +423,11 @@ impl Panel {
                         .ghost()
                         .icon(IconName::Trash)
                         .label(if confirming {
-                            "确认移除"
+                            "确认重置"
                         } else {
-                            "移除配置"
+                            "恢复默认"
                         })
+                        .tooltip("移除此应用的策略和专用端口，恢复默认分流")
                         .when(confirming, |b| b.text_color(theme.danger))
                         .disabled(busy)
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -368,7 +443,62 @@ impl Panel {
                             }
                         })),
                 )
-            });
+            })
+            .child(
+                Button::new("save-app")
+                    .small()
+                    .primary()
+                    .label(if self.saving { "保存中" } else { "保存" })
+                    .tooltip("保存分流设置 ⌘↩")
+                    .disabled(busy || confirming)
+                    .on_click(cx.listener(|this, _, _, cx| this.save_app(cx))),
+            );
+        let modes = div()
+            .flex()
+            .p(px(3.))
+            .gap(px(3.))
+            .bg(theme.muted)
+            .rounded_lg()
+            .children(AppMode::ALL.map(|mode| {
+                Button::new(match mode {
+                    AppMode::Smart => "app-smart",
+                    AppMode::Direct => "app-direct",
+                    AppMode::Proxy => "app-proxy",
+                })
+                .flex_1()
+                .ghost()
+                .label(mode.label())
+                .disabled(busy)
+                .when(self.app_draft.mode == Some(mode), |b| {
+                    b.bg(theme.background).text_color(theme.primary)
+                })
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.app_draft.mode = Some(mode);
+                    this.confirm = None;
+                    this.error = None;
+                    this.filter(cx);
+                    this.focus(window, cx);
+                }))
+            }));
+        let exit = if let Some(id) = &self.app_draft.node {
+            let label = self.state.target_label(&Target::Node(id.clone()));
+            if self.state.unavailable.contains(id) {
+                format!("{label}（不可用，将拦截）")
+            } else {
+                label.to_owned()
+            }
+        } else {
+            self.state.selected().map_or_else(
+                || "当前节点".to_owned(),
+                |node| format!("当前节点 · {}", node.name),
+            )
+        };
+        let summary = match self.app_draft.mode {
+            Some(AppMode::Smart) => format!("中国大陆和局域网直连，其他流量走 {exit}"),
+            Some(AppMode::Direct) => "此应用的所有流量直连，无需选择代理节点".into(),
+            Some(AppMode::Proxy) => format!("此应用的所有流量都走 {exit}"),
+            None => "原策略为拦截，选择上方任一模式可替换".into(),
+        };
         let port = div()
             .flex()
             .items_center()
@@ -376,7 +506,7 @@ impl Panel {
             .child("专用端口")
             .child(muted("127.0.0.1", cx))
             .child(
-                div().w(px(90.)).child(
+                div().w(px(102.)).child(
                     Input::new(&self.value)
                         .cleanable(true)
                         .small()
@@ -391,19 +521,7 @@ impl Panel {
                     .disabled(busy)
                     .on_click(cx.listener(|this, _, window, cx| this.suggest_app_port(window, cx))),
             )
-            .child(div().flex_1())
-            .when_some(binding, |d, rule| {
-                let rule = rule.clone();
-                d.child(
-                    Button::new("save-app-port")
-                        .small()
-                        .label("保存端口")
-                        .disabled(busy)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.save_app(rule.path.clone(), rule.target.clone(), cx)
-                        })),
-                )
-            });
+            .when(!compact, |d| d.child(muted("留空按进程识别", cx)));
         let observed = self.traffic.journal.recent.iter().find_map(|flow| {
             let matches_process = flow.application(&self.state.prefs).as_deref() == Some(path);
             let matches_port = flow
@@ -432,11 +550,6 @@ impl Panel {
                 flow.destination()
             ))
         });
-        let hint = if compact {
-            "留空按进程识别。手动设置 HTTP 或 SOCKS5 时可指定端口。"
-        } else {
-            "留空按应用识别。手动设置 HTTP 或 SOCKS5 时可指定端口，连接该端口的本机程序共用同一出口。"
-        };
         div()
             .flex()
             .flex_col()
@@ -444,8 +557,39 @@ impl Panel {
             .pb_3()
             .flex_shrink_0()
             .child(title)
-            .child(port)
-            .child(muted(hint, cx))
+            .child(modes)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .min_w_0()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_color(theme.primary)
+                            .child(summary),
+                    )
+                    .when(!self.app_draft.show_port, |d| {
+                        d.child(
+                            Button::new("add-app-port")
+                                .ghost()
+                                .small()
+                                .icon(IconName::Plus)
+                                .label("专用端口")
+                                .tooltip("仅在应用需要手填 HTTP 或 SOCKS5 代理时设置")
+                                .disabled(busy)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.app_draft.show_port = true;
+                                    this.value.update(cx, |field, cx| field.focus(window, cx));
+                                    cx.notify();
+                                })),
+                        )
+                    }),
+            )
+            .when(self.app_draft.show_port, |d| d.child(port))
             .when_some(observed, |d, text| {
                 d.child(muted(text, cx).truncate().text_color(theme.primary))
             })

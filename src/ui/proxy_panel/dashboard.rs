@@ -5,7 +5,7 @@ use chrono::{Datelike, Days, Local};
 use starter::proxy::SAMPLES;
 
 impl Panel {
-    pub(super) fn home(&self, height: Pixels, cx: &Context<Self>) -> AnyElement {
+    pub(super) fn home(&self, viewport: Size<Pixels>, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let mut page = div()
             .id("proxy-home")
@@ -85,8 +85,14 @@ impl Panel {
                 )
                 .into_any_element();
         };
+        let compact = viewport.width < px(875.);
+        let short = viewport.height < px(620.);
+        let gap = px(if short { 10. } else { 14. });
+        let padding = px(if compact { 12. } else { 18. });
+        page = page.gap(gap).pb(gap);
         let id = node.id.clone();
         let speed_id = id.clone();
+        let ping_id = id.clone();
         let check_id = id.clone();
         let unavailable = self.state.unavailable.contains(&id);
         let confirm_speed = self.confirm.as_deref() == Some("home-speed");
@@ -110,13 +116,16 @@ impl Panel {
                 .flex()
                 .items_center()
                 .w_full()
-                .gap_3()
-                .py_2()
+                .gap(px(if compact { 8. } else { 12. }))
+                .h(px(if short { 72. } else { 86. }))
+                .rounded(px(18.))
+                .bg(theme.background)
+                .px(padding)
                 .flex_shrink_0()
                 .child(
                     div()
-                        .size(px(43.))
-                        .rounded_lg()
+                        .size(px(44.))
+                        .rounded(px(14.))
                         .bg(theme.accent)
                         .flex()
                         .items_center()
@@ -153,10 +162,32 @@ impl Panel {
                                 .child(node.name.clone()),
                         ),
                 )
-                .child(self.delay_label(node.latency, cx))
+                .child(
+                    Button::new("home-ping")
+                        .ghost()
+                        .small()
+                        .icon(IconName::Activity)
+                        .text_color(theme.primary)
+                        .when(node.latency.is_none(), |b| b.label("测延迟"))
+                        .when_some(node.latency, |b, ms| {
+                            b.child(self.delay_label(Some(ms), cx).w_auto())
+                        })
+                        .tooltip(if self.state.prefs.probe.unified {
+                            "统一延迟 · 优先测复用连接的响应时间。点按重测"
+                        } else {
+                            "首次延迟 · 包括建连和请求响应。点按重测"
+                        })
+                        .disabled(self.state.testing || self.state.busy)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.send(Command::Test(DelayTargets::Only(vec![ping_id.clone()])), cx)
+                        })),
+                )
                 .child(
                     Button::new("home-nodes")
-                        .small()
+                        .rounded(px(10.))
+                        .ghost()
+                        .bg(theme.muted)
+                        .when(compact, |b| b.small())
                         .label("切换节点")
                         .on_click(
                             cx.listener(|this, _, window, cx| this.go(Page::Nodes, window, cx)),
@@ -164,12 +195,15 @@ impl Panel {
                 )
                 .child(
                     Button::new("home-connect")
-                        .small()
+                        .rounded(px(10.))
+                        .ghost()
+                        .when(compact, |b| b.small())
                         .label(if ready {
                             "关闭代理"
                         } else {
                             "开启系统代理"
                         })
+                        .when(ready, |b| b.bg(theme.muted))
                         .when(!ready, |b| b.primary())
                         .disabled(!ready && self.state.busy)
                         .on_click(cx.listener(move |this, _, _, cx| {
@@ -179,47 +213,94 @@ impl Panel {
         );
         page = page.child(
             div()
-                .flex()
-                .flex_col()
-                .flex_shrink_0()
-                .gap_3()
-                .p_4()
                 .w_full()
-                .border_1()
-                .border_color(theme.border)
-                .rounded_lg()
-                .child(
-                    div()
-                        .w_full()
-                        .flex()
-                        .gap_5()
-                        .items_center()
-                        .child(rate_label("下载", self.traffic.rate.down, theme.primary))
-                        .child(rate_label("上传", self.traffic.rate.up, theme.success))
-                        .child(div().flex_1())
-                        .child(muted("最近 60 秒", cx)),
-                )
-                .child(plot(
-                    (height - px(486.)).clamp(px(72.), px(162.)),
-                    self.traffic.series.iter().copied().collect(),
-                    theme.primary,
-                    theme.success,
-                    theme.border,
-                ))
+                .flex()
+                .gap(gap)
+                .flex_1()
+                .min_h(px(170.))
+                .child(self.service_card(&id, compact, cx).w(relative(if compact {
+                    0.56
+                } else {
+                    0.54
+                })))
                 .child(
                     div()
                         .flex()
-                        .justify_between()
-                        .child(muted("60 秒前", cx))
-                        .child(muted("现在", cx)),
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .rounded(px(18.))
+                        .bg(theme.background)
+                        .p(padding)
+                        .gap_3()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_1()
+                                .h(px(24.))
+                                .child(
+                                    Icon::new(IconName::Activity)
+                                        .with_size(px(17.))
+                                        .text_color(theme.primary),
+                                )
+                                .child(div().font_weight(FontWeight::SEMIBOLD).child("实时网速"))
+                                .child(div().flex_1())
+                                .child(muted("最近 60 秒", cx)),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .w_full()
+                                .gap_2()
+                                .child(rate_label(
+                                    "下载",
+                                    self.traffic.rate.down,
+                                    theme.primary,
+                                    compact,
+                                ))
+                                .child(rate_label(
+                                    "上传",
+                                    self.traffic.rate.up,
+                                    theme.success,
+                                    compact,
+                                )),
+                        )
+                        .when(self.traffic.series.is_empty(), |d| {
+                            d.child(
+                                div()
+                                    .flex_1()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(px(12.))
+                                    .bg(theme.muted)
+                                    .child(muted(
+                                        if ready {
+                                            "等待流量采样"
+                                        } else {
+                                            "开启代理后显示趋势"
+                                        },
+                                        cx,
+                                    )),
+                            )
+                        })
+                        .when(!self.traffic.series.is_empty(), |d| {
+                            d.child(plot(
+                                self.traffic.series.iter().copied().collect(),
+                                theme.primary,
+                                theme.success,
+                                theme.border,
+                            ))
+                        }),
                 ),
         );
         page = page.child(
             div()
                 .flex()
-                .items_center()
                 .w_full()
-                .gap_3()
+                .gap(gap)
+                .h(px(if short { 72. } else { 88. }))
                 .flex_shrink_0()
                 .children(
                     [
@@ -235,16 +316,28 @@ impl Panel {
                             .min_w_0()
                             .flex()
                             .flex_col()
+                            .justify_center()
                             .gap_1()
-                            .rounded_lg()
-                            .bg(theme.muted)
-                            .p_3()
+                            .rounded(px(16.))
+                            .bg(theme.background)
+                            .px(padding)
                             .hover(|d| d.bg(theme.accent))
                             .cursor_pointer()
-                            .child(muted(title, cx))
                             .child(
                                 div()
-                                    .text_size(px(18.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .child(muted(title, cx))
+                                    .child(
+                                        Icon::new(IconName::ChevronRight)
+                                            .with_size(px(13.))
+                                            .text_color(theme.muted_foreground),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(if compact { 18. } else { 21. }))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(bytes(usage.total())),
                             )
@@ -283,6 +376,17 @@ impl Panel {
                 .gap_2()
                 .items_center()
                 .w_full()
+                .h(px(if short { 66. } else { 76. }))
+                .px(padding)
+                .rounded(px(16.))
+                .bg(theme.background)
+                .when(!compact, |d| {
+                    d.child(
+                        Icon::new(IconName::Gauge)
+                            .with_size(px(21.))
+                            .text_color(theme.primary),
+                    )
+                })
                 .child(
                     div()
                         .flex_1()
@@ -294,25 +398,19 @@ impl Panel {
                         .child(muted(speed, cx).truncate()),
                 )
                 .child(
-                    Button::new("home-check")
-                        .small()
-                        .label("诊断")
+                    action_button("home-check", cx)
+                        .label("服务与诊断")
+                        .tooltip("查看服务状态、分段测速、TCP、UDP 和出口 IP")
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.open_checks(vec![check_id.clone()], window, cx)
                         })),
                 )
                 .child(
-                    Button::new("home-ping")
-                        .small()
-                        .label("测延迟")
-                        .disabled(self.state.testing || self.state.busy)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.send(Command::Test(DelayTargets::Only(vec![id.clone()])), cx)
-                        })),
-                )
-                .child(
                     Button::new("home-speed")
                         .small()
+                        .ghost()
+                        .bg(theme.accent)
+                        .text_color(theme.primary)
                         .label(if self.state.measuring {
                             "取消测速"
                         } else if confirm_speed {
@@ -612,22 +710,31 @@ impl Panel {
     }
 }
 
-fn rate_label(label: &'static str, value: u64, color: Hsla) -> Div {
+fn rate_label(label: &'static str, value: u64, color: Hsla, compact: bool) -> Div {
     div()
+        .flex_1()
+        .min_w_0()
         .flex()
-        .items_center()
-        .gap_2()
-        .child(div().size(px(8.)).rounded_full().bg(color))
-        .child(div().text_size(px(12.)).child(label))
+        .flex_col()
+        .gap_1()
         .child(
             div()
-                .text_size(px(17.))
-                .font_weight(FontWeight::MEDIUM)
+                .flex()
+                .items_center()
+                .gap_1()
+                .child(div().size(px(7.)).rounded_full().bg(color))
+                .child(div().text_size(px(12.)).child(label)),
+        )
+        .child(
+            div()
+                .text_size(px(if compact { 13. } else { 17. }))
+                .font_weight(FontWeight::SEMIBOLD)
+                .truncate()
                 .child(format!("{}/s", bytes(value))),
         )
 }
 
-fn plot(height: Pixels, values: Vec<Bytes>, down: Hsla, up: Hsla, grid: Hsla) -> impl IntoElement {
+fn plot(values: Vec<Bytes>, down: Hsla, up: Hsla, grid: Hsla) -> impl IntoElement {
     let scale = values
         .iter()
         .map(|v| v.down.max(v.up))
@@ -665,5 +772,5 @@ fn plot(height: Pixels, values: Vec<Bytes>, down: Hsla, up: Hsla, grid: Hsla) ->
         },
     )
     .w_full()
-    .h(height)
+    .flex_1()
 }

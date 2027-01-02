@@ -1,11 +1,16 @@
 //! The same data drives the category picker and Concord. Sign and ship the
 //! public databases with the app. Never trust a subscription's geox-url or
 //! let a routine startup quietly depend on a third-party download.
+//!
+//! Category enumeration delegates directly to Concord's streaming `GeoSite.dat`
+//! reader (`--list-geosite`) so Starter never maintains a second protobuf
+//! parser and stays fast even when the proxy core is stopped.
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
 use std::{
     fs,
     path::{Path, PathBuf},
+    process::{Command, Stdio},
     sync::OnceLock,
 };
 
@@ -23,6 +28,11 @@ fn resources() -> Result<PathBuf> {
     return Ok(Path::new(env!("CARGO_MANIFEST_DIR")).join("target/concord/v0.1.1.3"));
     #[cfg(not(debug_assertions))]
     anyhow::bail!("请从 Starter.app 运行或重新安装地理数据库")
+}
+
+#[cfg(test)]
+pub(super) fn geosite_path() -> Result<PathBuf> {
+    Ok(resources()?.join(SITES))
 }
 
 pub fn regions() -> impl Iterator<Item = (&'static str, &'static str)> {
@@ -61,39 +71,29 @@ pub(super) fn check_site(value: &str) -> Result<()> {
     Ok(())
 }
 
-/// The release is a protobuf GeoSiteList. Both the list entry (field 1)
-/// and its leading country_code (field 1) are length-delimited. Skip the
-/// domain lists; only the short category names remain resident in Starter.
-fn field<'a>(input: &mut &'a [u8]) -> Option<&'a [u8]> {
-    let (tag, rest) = input.split_first()?;
-    if *tag != 0x0a {
+fn load_sites_via_concord() -> Option<Vec<String>> {
+    let exe = super::concord::executable().ok()?;
+    let dat = resources().ok()?.join(SITES);
+    if !dat.is_file() {
         return None;
     }
-    *input = rest;
-    let mut len = 0usize;
-    for digit in 0..5 {
-        let (b, rest) = input.split_first()?;
-        *input = rest;
-        len |= usize::from(*b & 127) << (digit * 7);
-        if b & 128 == 0 {
-            let (data, rest) = input.split_at_checked(len)?;
-            *input = rest;
-            return Some(data);
-        }
+    let output = Command::new(exe)
+        .arg("--list-geosite")
+        .arg(&dat)
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
     }
-    None
-}
-
-fn index(mut data: &[u8]) -> Option<Vec<String>> {
-    let mut codes = Vec::new();
-    while !data.is_empty() {
-        let mut entry = field(&mut data)?;
-        let code = std::str::from_utf8(field(&mut entry)?).ok()?;
-        if code.is_empty() || code.len() > 128 || codes.len() >= 50_000 {
-            return None;
-        }
-        codes.push(code.to_ascii_lowercase());
-    }
+    let text = std::str::from_utf8(&output.stdout).ok()?;
+    let mut codes: Vec<String> = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && line.len() <= 128)
+        .map(|line| line.to_ascii_lowercase())
+        .collect();
     codes.sort_unstable();
     codes.dedup();
     Some(codes)
@@ -101,13 +101,7 @@ fn index(mut data: &[u8]) -> Option<Vec<String>> {
 
 pub fn sites() -> &'static [String] {
     static INDEX: OnceLock<Vec<String>> = OnceLock::new();
-    INDEX.get_or_init(|| {
-        resources()
-            .ok()
-            .and_then(|p| fs::read(p.join(SITES)).ok())
-            .and_then(|bytes| index(&bytes))
-            .unwrap_or_default()
-    })
+    INDEX.get_or_init(|| load_sites_via_concord().unwrap_or_default())
 }
 
 /// The engine only reads paths relative to its private working directory.
@@ -117,12 +111,17 @@ pub(super) fn stage(home: &Path, profile: &Value) -> Result<()> {
     let mut geosite = false;
     let mut scan = |s: &Value| {
         if let Some(line) = s.as_str() {
-            geoip |= line.starts_with("GEOIP,");
-            geosite |= line.starts_with("GEOSITE,");
+            geoip |= line.contains("GEOIP,") || line.contains("SRC-GEOIP,");
+            geosite |= line.contains("GEOSITE,");
         }
     };
     if let Some(rules) = profile["rules"].as_array() {
         rules.iter().for_each(&mut scan);
+    }
+    if let Some(branches) = profile["sub-rules"].as_object() {
+        for rules in branches.values().filter_map(Value::as_array) {
+            rules.iter().for_each(&mut scan);
+        }
     }
     if let Some(providers) = profile["rule-providers"].as_object() {
         for provider in providers.values() {
@@ -147,10 +146,8 @@ pub(super) fn stage(home: &Path, profile: &Value) -> Result<()> {
 mod tests {
     use super::*;
     #[test]
-    fn categories_reject_truncated_data_and_unknown_regions() {
-        assert_eq!(index(b"\x0a\x04\x0a\x02CN").unwrap(), ["cn"]);
-        assert!(index(b"\x0a\x80\x80\x80\x80\xff\x08").is_none());
-        assert!(index(b"\x0a\x06\x0a\x02CN").is_none());
+    fn region_validation_accepts_negated_known_codes_and_rejects_unknown() {
+        assert!(check_country("LAN").is_ok());
         assert!(check_country("!us").is_ok());
         assert!(check_country("ZZ").is_err());
     }

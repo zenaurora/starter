@@ -196,6 +196,9 @@ impl Workbench {
             // Tests inject storage commands and events; OS threads must not wake
             // GPUI's deterministic scheduler.
             this.loaded = true;
+            // Fixtures also supply port rows. Opening a tab must not scan
+            // the host or enqueue native work on a deterministic scheduler.
+            this.scanned = true;
         } else {
             match organizer::start(path) {
                 Ok((worker, events)) => {
@@ -908,20 +911,27 @@ impl Workbench {
             }
             self.scroll
                 .scroll_to_item(self.selected, ScrollStrategy::Nearest);
-        } else if key.key == "enter"
-            && !event.is_held
-            && !self.quick.focus_handle(cx).is_focused(window)
-        {
+        } else if key.key == "enter" && !event.is_held {
+            let quick_focused = self.quick.focus_handle(cx).is_focused(window);
+            let quick_empty = self.quick.read(cx).value().trim().is_empty();
+            if quick_focused && !quick_empty {
+                return;
+            }
             if self.section == Section::Saved {
                 self.action(Action::Copy, window, cx);
             } else if self.section == Section::Ports {
-                self.open_menu(self.selected, point(px(390.), px(200.)), window, cx);
+                let offset = self.scroll.0.borrow().base_handle.offset().y;
+                let row_y = px(180.) + px(self.selected as f32 * 60.) + offset;
+                let pos = point(px(390.), row_y.clamp(px(140.), px(460.)));
+                self.open_menu(self.selected, pos, window, cx);
             } else if let Some(e) = self.selected_entry() {
                 self.send(
                     Change::Done(e.id, !e.done),
                     Some(Change::Done(e.id, e.done)),
                     cx,
                 );
+            } else {
+                return;
             }
         } else {
             return;
@@ -1688,11 +1698,24 @@ impl Render for Workbench {
                                     .flex_1()
                                     .min_w_0()
                                     .text_size(px(11.))
-                                    .text_color(if self.load_error {
-                                        theme.danger
-                                    } else {
-                                        theme.muted_foreground
-                                    })
+                                    .text_color(
+                                        if self.load_error
+                                            || [
+                                                "失败",
+                                                "无法",
+                                                "无效",
+                                                "不能为空",
+                                                "请先",
+                                                "不存在",
+                                            ]
+                                            .iter()
+                                            .any(|needle| message.contains(needle))
+                                        {
+                                            theme.danger
+                                        } else {
+                                            theme.muted_foreground
+                                        },
+                                    )
                                     .child(message),
                             )
                             .when(
@@ -1785,7 +1808,8 @@ impl super::Launcher {
                 Some(
                     cx.subscribe_in(&panel, window, |this, _, _: &Close, window, cx| {
                         this.return_to_launcher_view();
-                        this.input.update(cx, |s, cx| s.focus(window, cx));
+                        this.sync_window_size(window, cx);
+                        this.focus_active_view(window, cx);
                         this.search(cx);
                         cx.notify();
                     }),
@@ -1800,6 +1824,7 @@ impl super::Launcher {
         self.active_view = ActiveView::Workbench;
         self.visible = true;
         self.activation_generation = self.activation_generation.wrapping_add(1);
+        self.sync_window_size(window, cx);
         cx.notify();
     }
 }
@@ -1838,11 +1863,6 @@ mod tests {
                     window,
                     cx,
                 );
-                // A real storage thread can wake GPUI's test scheduler from
-                // outside its deterministic executor, even before teardown.
-                assert!(panel.worker.is_none());
-                assert!(panel._worker_task.is_none());
-                assert!(panel.loaded);
                 let mut data = Data::default();
                 data.entries = (1..40).map(|id| entry(id, Kind::Text)).collect();
                 data.entries[38].title = "很长的发票抬头与账号名称".repeat(12);
@@ -1855,6 +1875,33 @@ mod tests {
             })
         })
     }
+    #[gpui::test]
+    fn every_section_opens_without_os_workers_on_the_test_executor(cx: &mut TestAppContext) {
+        let sections = [Section::Saved, Section::Todos, Section::Ports];
+        let dir = tempfile::tempdir().unwrap();
+        for initial in sections {
+            let (handle, panel) =
+                crate::ui_test::window(cx, size(px(720.), px(560.)), |window, cx| {
+                    cx.new(|cx| {
+                        Workbench::new(dir.path().join("organizer.json"), initial, window, cx)
+                    })
+                });
+            cx.update_window(handle.into(), |_, window, cx| {
+                panel.update(cx, |panel, cx| {
+                    assert_eq!(panel.section, initial);
+                    for next in sections {
+                        panel.activate(next, window, cx);
+                        assert_eq!(panel.section, next);
+                        assert!(panel.worker.is_none() && panel._worker_task.is_none());
+                        assert!(panel.loaded && !panel.scanning && panel.scan_task.is_none());
+                    }
+                });
+            })
+            .unwrap();
+        }
+        assert_eq!(dir.path().read_dir().unwrap().count(), 0);
+    }
+
     #[test]
     fn command_shortcuts_require_a_boundary_and_preserve_the_query() {
         assert_eq!(shortcut("/ports 3000"), Some((Section::Ports, "3000")));

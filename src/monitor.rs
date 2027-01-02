@@ -331,37 +331,55 @@ mod tests {
         );
     }
 
-    #[test]
-    fn nested_helpers_share_outer_bundle_but_same_names_in_other_locations_do_not() {
-        let paths = [
-            "/Applications/Example.app/Contents/MacOS/Main",
-            "/Applications/Example.app/Contents/Frameworks/Helper.app/Contents/MacOS/Helper",
-            "/Users/test/Example.app/Contents/MacOS/Main",
-        ];
-        let rows = paths.iter().map(|p| {
-            let path = app_bundle(Path::new(p)).unwrap();
-            ProcessUsage {
-                id: path.display().to_string(),
-                name: "Example".into(),
-                path: Some(path),
-                process_count: 1,
-                members: vec![ProcessIdentity {
-                    pid: 100 + p.len() as u32,
-                    start_time: 1,
-                    exe: Some(PathBuf::from(p)),
-                }],
-                cpu_percent: 10.0,
-                memory: 100,
-            }
-        });
-        let groups = aggregate(rows);
-        assert_eq!(groups.len(), 2);
-        assert_eq!(groups[0].process_count, 2);
-        assert_eq!(groups[0].members.len(), 2);
-        assert_eq!(groups[0].cpu_percent, 20.0);
-        assert_eq!(groups[0].memory, 200);
-        assert_eq!(app_bundle(Path::new("/usr/bin/worker")), None);
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn nested_helpers_share_outer_bundle_but_same_names_in_other_locations_do_not(
+            rss in prop::collection::vec(any::<u64>(), 2..24),
+            depth in 1usize..5,
+            other in any::<u64>()
+        ) {
+            let nested = "Contents/Frameworks/Helper.app/".repeat(depth);
+            let processes = rss.iter().chain([&other]).enumerate().map(|(i, &memory)| {
+                let root = if i == rss.len() {
+                    "/Users/test"
+                } else {
+                    "/Applications"
+                };
+                let sub = if i == 0 { "" } else { nested.as_str() };
+                let exe =
+                    PathBuf::from(format!("{root}/Example.app/{sub}Contents/MacOS/Executable"));
+                let path = app_bundle(&exe).unwrap();
+                ProcessUsage {
+                    id: path.display().to_string(),
+                    name: "Example".into(),
+                    path: Some(path),
+                    process_count: 1,
+                    members: vec![ProcessIdentity {
+                        pid: 100 + i as u32,
+                        start_time: 1,
+                        exe: Some(exe),
+                    }],
+                    cpu_percent: 1.0,
+                    memory,
+                }
+            });
+            let groups = aggregate(processes);
+            prop_assert_eq!(groups.len(), 2);
+            prop_assert_eq!(&groups[0].id, "/Applications/Example.app");
+            prop_assert_eq!(groups[0].process_count, rss.len());
+            prop_assert_eq!(groups[0].members.len(), rss.len());
+            prop_assert_eq!(groups[0].cpu_percent, rss.len() as f32);
+            prop_assert_eq!(
+                groups[0].memory,
+                rss.iter().copied().fold(0, u64::saturating_add)
+            );
+            prop_assert_eq!(groups[1].memory, other);
+            prop_assert_eq!(app_bundle(Path::new("/usr/bin/worker")), None);
+        }
     }
+
     #[test]
     fn capacities_keep_their_correct_units() {
         assert_eq!(format_bytes(16 * 1024_u64.pow(3)), "16.0 GiB");

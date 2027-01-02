@@ -36,12 +36,35 @@ impl Plan {
         }
     }
 
+    pub(super) fn parse_with_core(
+        source: &str,
+        nodes: &[Endpoint],
+        groups: &[Value],
+        rules: &[Value],
+        providers: &Value,
+        core: &mut super::concord::Core,
+    ) -> Option<Arc<Self>> {
+        Self::parse_inner(source, nodes, groups, rules, providers, Some(core))
+    }
+
+    #[cfg(test)]
     pub(super) fn parse(
         source: &str,
         nodes: &[Endpoint],
         groups: &[Value],
         rules: &[Value],
         providers: &Value,
+    ) -> Option<Arc<Self>> {
+        Self::parse_inner(source, nodes, groups, rules, providers, None)
+    }
+
+    fn parse_inner(
+        source: &str,
+        nodes: &[Endpoint],
+        groups: &[Value],
+        rules: &[Value],
+        providers: &Value,
+        core: Option<&mut super::concord::Core>,
     ) -> Option<Arc<Self>> {
         if groups.is_empty() && rules.is_empty() {
             return None;
@@ -78,6 +101,13 @@ impl Plan {
                 .cloned()
                 .map(Target::Node),
         };
+        let inspected = core.and_then(|core| {
+            let lines: Vec<String> = rules
+                .iter()
+                .map(|raw| raw.as_str().unwrap_or_default().to_owned())
+                .collect();
+            core.inspect_rules(&lines, false).ok()
+        });
         let mut ended = false;
         for (i, raw) in rules.iter().enumerate() {
             let Some(line) = raw.as_str().filter(|line| line.len() <= 1024 && !ended) else {
@@ -92,6 +122,97 @@ impl Plan {
                 );
                 continue;
             };
+            if let Some(item) = inspected.as_ref().and_then(|items| items.get(i)) {
+                if item.valid && item.kind == "MATCH" {
+                    ended = true;
+                    plan.unmatched = target(&item.target);
+                    if plan.unmatched.is_none() {
+                        plan.skip("规则", i, "默认出口不存在");
+                    }
+                    continue;
+                }
+                if !item.valid {
+                    let fields: Vec<_> = line.split(',').map(str::trim).collect();
+                    if let ["FINAL", name] = fields.as_slice() {
+                        ended = true;
+                        plan.unmatched = target(name);
+                        if plan.unmatched.is_none() {
+                            plan.skip("规则", i, "默认出口不存在");
+                        }
+                        continue;
+                    }
+                    plan.skip("规则", i, "内核不识别此规则或格式无效");
+                    continue;
+                }
+                if !item.subscription_safe {
+                    plan.skip("规则", i, "订阅不允许此规则类型");
+                    continue;
+                }
+                let Some(dest) = target(&item.target) else {
+                    plan.skip("规则", i, "出口缺失、重名或依赖已跳过的组");
+                    continue;
+                };
+                if item
+                    .rule_sets
+                    .iter()
+                    .any(|name| !plan.sets.iter().any(|set| &set.name == name))
+                {
+                    plan.skip("规则", i, "引用的规则集不可用");
+                    continue;
+                }
+                if item
+                    .geosite_codes
+                    .iter()
+                    .any(|code| super::geography::check_site(code).is_err())
+                {
+                    plan.skip("规则", i, "GeoSite 分类无效或不在内置数据库中");
+                    continue;
+                }
+                if item
+                    .geoip_codes
+                    .iter()
+                    .any(|code| super::geography::check_country(code).is_err())
+                {
+                    plan.skip("规则", i, "GeoIP 地区代码无效");
+                    continue;
+                }
+                let simple_flags = item.params.is_empty()
+                    || (item.params.len() == 1 && item.params[0] == "no-resolve");
+                let rule = if simple_flags
+                    && let Some(kind) = Match::from_clash(&item.kind, item.no_resolve)
+                {
+                    let candidate = Rule {
+                        kind,
+                        value: item.payload.clone(),
+                        target: dest.clone(),
+                    };
+                    if candidate.validate().is_ok() {
+                        candidate
+                    } else {
+                        Rule {
+                            kind: Match::Custom,
+                            value: Rule::custom_value(&item.canonical_condition, &item.params),
+                            target: dest,
+                        }
+                    }
+                } else {
+                    Rule {
+                        kind: Match::Custom,
+                        value: Rule::custom_value(&item.canonical_condition, &item.params),
+                        target: dest,
+                    }
+                };
+                if rule.validate().is_err() {
+                    plan.skip("规则", i, "匹配条件无效");
+                    continue;
+                }
+                if plan.rules.len() < 4096 {
+                    plan.rules.push(rule);
+                } else {
+                    plan.skip("规则", i, "规则数量超限");
+                }
+                continue;
+            }
             let fields: Vec<_> = line.split(',').map(str::trim).collect();
             if let ["MATCH" | "FINAL", name] = fields.as_slice() {
                 ended = true;
@@ -120,9 +241,11 @@ impl Plan {
         }
         // Do not fetch unreferenced providers when the proposal is applied.
         plan.sets.retain(|set| {
-            plan.rules
-                .iter()
-                .any(|r| r.kind.is_set() && r.value == set.name)
+            plan.rules.iter().any(|r| {
+                (r.kind.is_set() && r.value == set.name)
+                    || (r.kind == Match::Custom
+                        && r.value.contains(&format!("RULE-SET,{}", set.name)))
+            })
         });
         Some(Arc::new(plan))
     }
@@ -296,33 +419,16 @@ fn parse_group(
     (!group.members.is_empty()).then_some(group)
 }
 
-pub(super) fn rule_kind(name: &str, no_resolve: bool) -> Option<Match> {
-    Some(match (name, no_resolve) {
-        ("DOMAIN", false) => Match::Domain,
-        ("DOMAIN-SUFFIX", false) => Match::Suffix,
-        ("DOMAIN-KEYWORD", false) => Match::Keyword,
-        ("PROCESS-NAME", false) => Match::Process,
-        ("DST-PORT", false) => Match::Port,
-        ("IP-CIDR" | "IP-CIDR6", false) => Match::Cidr,
-        ("IP-CIDR" | "IP-CIDR6", true) => Match::CidrNoResolve,
-        ("GEOIP", false) => Match::GeoIp,
-        ("GEOIP", true) => Match::GeoIpNoResolve,
-        ("GEOSITE", false) => Match::GeoSite,
-        ("RULE-SET", false) => Match::RuleSet,
-        ("RULE-SET", true) => Match::RuleSetNoResolve,
-        _ => return None,
-    })
-}
-
-// Never include provider text in an issue. These reasons still distinguish
-// an invalid condition from an otherwise valid rule losing its destination.
+// Offline fallback rule parser used only when no Concord core is present.
 fn parse_rule(
     fields: &[&str],
     target: &impl Fn(&str) -> Option<Target>,
 ) -> std::result::Result<Rule, &'static str> {
     let kind = match fields {
-        [name, _, _] => rule_kind(name, false).ok_or("不支持此匹配类型")?,
-        [name, _, _, "no-resolve"] => rule_kind(name, true).ok_or("该类型不支持 no-resolve")?,
+        [name, _, _] => Match::from_clash(name, false).ok_or("不支持此匹配类型")?,
+        [name, _, _, "no-resolve"] => {
+            Match::from_clash(name, true).ok_or("该类型不支持 no-resolve")?
+        }
         _ => return Err("字段数量或附加参数不受支持"),
     };
     let rule = Rule {
@@ -459,7 +565,7 @@ mod tests {
                 .is_err()
         );
         lib.apply_plan("id", &plan, false)?;
-        assert_eq!(lib.prefs.unmatched, Target::Direct);
+        assert_eq!(lib.prefs.unmatched, Target::Smart);
         lib.apply_plan("id", &plan, true)?;
         assert_eq!(lib.prefs.unmatched, Target::Node("n-1".into()));
         assert_eq!(lib.prefs.network_rules.len(), 2);
@@ -549,5 +655,41 @@ mod tests {
         ] {
             assert!(text.contains(tag), "{text}");
         }
+    }
+
+    #[test]
+    #[ignore = "requires scripts/prepare-concord.sh"]
+    fn core_rule_inspection_preserves_concord_rules_and_blocks_unsafe_types() -> Result<()> {
+        let mut core = crate::proxy::concord::Core::launch()?;
+        let nodes = vec![Endpoint {
+            id: "n-hk".into(),
+            name: "香港 01".into(),
+            spec: json!({"name": "n-hk"}),
+        }];
+        let rules = [
+            json!("DOMAIN-SUFFIX,example.com,香港 01"),
+            json!("DOMAIN-WILDCARD,*.openai.com,香港 01"),
+            json!("AND,((DOMAIN-SUFFIX,a.com),(DST-PORT,443)),香港 01"),
+            json!("SRC-IP-CIDR,192.168.1.0/24,DIRECT"),
+            json!("SCRIPT,malicious,DIRECT"),
+            json!("PROCESS-PATH,/usr/bin/curl,DIRECT"),
+            json!("MATCH,DIRECT"),
+        ];
+        let plan =
+            Plan::parse_with_core("sub", &nodes, &[], &rules, &Value::Null, &mut core).unwrap();
+        assert_eq!(plan.rules.len(), 4, "issues: {:?}", plan.issues);
+        assert_eq!(plan.rules[0].kind, Match::Suffix);
+        assert_eq!(plan.rules[1].kind, Match::Custom);
+        assert_eq!(plan.rules[1].line()?, "DOMAIN-WILDCARD,*.openai.com,n-hk");
+        assert_eq!(plan.rules[2].kind, Match::Custom);
+        assert_eq!(
+            plan.rules[2].line()?,
+            "AND,((DOMAIN-SUFFIX,a.com),(DST-PORT,443)),n-hk"
+        );
+        assert_eq!(plan.rules[3].kind, Match::Custom);
+        assert_eq!(plan.rules[3].line()?, "SRC-IP-CIDR,192.168.1.0/24,DIRECT");
+        assert_eq!(plan.skipped, 2);
+        assert_eq!(plan.unmatched, Some(Target::Direct));
+        Ok(())
     }
 }

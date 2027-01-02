@@ -3,7 +3,8 @@
 //! In particular, a slow subscription cannot delay "off" or crash recovery.
 
 use super::{
-    Benchmark, Check, Command, DelayTargets, Import, Report, Run, Snapshot,
+    Benchmark, Check, Command, DelayTargets, Import, Report, Run, ServiceResult, ServiceTest,
+    Snapshot,
     concord::{Cancellation, Core},
     diagnostics,
     profile::Library,
@@ -75,6 +76,7 @@ fn spawn(root: PathBuf, vault: Vault) -> Result<(Controller, Receiver<Snapshot>)
                 latency: HashMap::new(),
                 duplicates: Default::default(),
                 test: None,
+                pending_services: None,
                 generation: 0,
                 meter: Meter::new(samples),
                 watching: false,
@@ -103,6 +105,7 @@ struct Loaded {
 }
 
 enum Message {
+    Activity,
     Do(Command),
     Loaded(Result<Box<Loaded>>),
     Prepared(Result<Box<Library>>, &'static str),
@@ -113,6 +116,7 @@ enum Message {
         total: usize,
     },
     Finished(u64, Result<()>),
+    Service(u64, &'static str, ServiceResult),
     Checked {
         generation: u64,
         id: String,
@@ -136,6 +140,7 @@ struct Worker {
     latency: HashMap<String, i64>,
     duplicates: std::collections::BTreeSet<String>,
     test: Option<Arc<Cancellation>>,
+    pending_services: Option<ServiceTest>,
     generation: u64,
     meter: Meter,
     watching: bool,
@@ -146,6 +151,10 @@ struct Worker {
 
 impl Worker {
     fn run(&mut self, inbox: mpsc::Receiver<Message>) {
+        let requests = self.requests.clone();
+        self.runtime.wake = Some(Arc::new(move || {
+            let _ = requests.send(Message::Activity);
+        }));
         let started = self.initialize();
         self.emit(started, false);
         let mut next_sample = Instant::now() + Duration::from_secs(1);
@@ -154,7 +163,7 @@ impl Worker {
             let now = Instant::now();
             let active = self.runtime.status() != Run::Off;
             if active && now >= next_sample {
-                if let Err(e) = self.runtime.check().and_then(|()| self.sample()) {
+                if let Err(e) = self.runtime.check().and_then(|()| self.sample(false)) {
                     if self.runtime.status() == Run::Off {
                         self.meter.stopped();
                     }
@@ -192,6 +201,17 @@ impl Worker {
             };
             let result = match msg {
                 None | Some(Message::Quit) => break,
+                Some(Message::Activity) => {
+                    if let Err(error) = self.runtime.check() {
+                        if self.runtime.status() == Run::Off {
+                            self.meter.stopped();
+                        }
+                        self.emit(Err(error), false);
+                    } else if let Some(core) = self.runtime.core() {
+                        self.meter.activity(core, self.watching);
+                    }
+                    continue;
+                }
                 Some(Message::Do(command)) => {
                     let silent = matches!(command, Command::WatchConnections(_));
                     let result = self.dispatch(command);
@@ -223,9 +243,33 @@ impl Worker {
                     }
                     Ok(Some(format!("正在测延迟 · {done} / {total}")))
                 }
+                Some(Message::Service(id, key, result)) if self.generation == id => {
+                    let Some(test) = &mut self.pending_services else {
+                        continue;
+                    };
+                    self.reports
+                        .entry(test.node.clone())
+                        .or_default()
+                        .record_service(key, result);
+                    test.services.retain(|name| *name != key);
+                    if test.services.is_empty() {
+                        continue; // Finished publishes the final result.
+                    }
+                    Ok(Some(format!("服务检测中，剩余 {} 项", test.services.len())))
+                }
                 Some(Message::Finished(id, result)) if self.generation == id => {
                     self.test = None;
-                    result.map(|_| Some("测速完成".into()))
+                    if let Some(test) = self.pending_services.take() {
+                        let report = self.reports.entry(test.node).or_default();
+                        // A core/transport failure must not leave a stale green
+                        // result for an unanswered service. Cancellation keeps it.
+                        for key in test.services {
+                            report.record_service(key, ServiceResult::failed());
+                        }
+                        result.map(|_| Some("服务检测完成".into()))
+                    } else {
+                        result.map(|_| Some("测速完成".into()))
+                    }
                 }
                 Some(Message::Checked {
                     generation,
@@ -241,8 +285,9 @@ impl Worker {
                             rate: *rate,
                         });
                     }
-                    let failed = result.is_err();
-                    self.reports.entry(id).or_default().record(&kind, result);
+                    let report = self.reports.entry(id).or_default();
+                    report.record(&kind, result);
+                    let failed = report.failed.is_some();
                     if done == total {
                         self.test = None;
                         self.measuring = false;
@@ -286,6 +331,7 @@ impl Worker {
         snapshot.busy = busy || self.loading;
         snapshot.testing = self.test.is_some();
         snapshot.measuring = self.measuring;
+        snapshot.pending_services.clone_from(&self.pending_services);
         snapshot.reports.clone_from(&self.reports);
         snapshot.benchmark = self.benchmark.clone();
         for node in &mut snapshot.nodes {
@@ -308,7 +354,7 @@ impl Worker {
                 Command::WatchConnections(_) | Command::Run(Run::Off)
             )
         {
-            // A failed keychain read must never be mistaken for an empty
+            // A failed vault unlock must never be mistaken for an empty
             // library and overwritten. A user action can retry the unlock.
             self.initialize()?;
         }
@@ -327,7 +373,7 @@ impl Worker {
             Command::WatchConnections(live) => {
                 self.watching = live;
                 if live {
-                    self.sample()?;
+                    self.sample(true)?;
                 } else {
                     self.meter.forget_connections();
                 }
@@ -353,7 +399,7 @@ impl Worker {
                     .core()
                     .context("代理已关闭")?
                     .call("connection.close", serde_json::json!({"ids":ids}))?;
-                self.sample()?;
+                self.sample(true)?;
                 Ok(Some("已关闭连接".into()))
             }
             Command::ClearDiagnostics => {
@@ -367,17 +413,18 @@ impl Worker {
                 Ok(Some("本次诊断记录已清空".into()))
             }
             Command::ClearTraffic => {
-                self.sample()?;
+                self.sample(true)?;
                 self.meter.reset();
                 self.meter.flush(&mut self.vault)?;
                 Ok(Some("流量记录已清空".into()))
             }
             Command::Test(targets) => self.test(targets),
+            Command::TestServices(test) => self.test_services(test),
             Command::Speed(id) => self.diagnose(vec![id], Check::Bandwidth),
             Command::Diagnose(ids, kind) => self.diagnose(ids, kind),
             Command::CancelTest => {
                 self.cancel_test();
-                Ok(Some("已取消测速".into()))
+                Ok(Some("已取消测试".into()))
             }
             Command::Import(input) => self.load(vec![input]),
             Command::Export(format, path) => {
@@ -423,6 +470,9 @@ impl Worker {
             }),
             Command::Probe(probe) => {
                 probe.validate()?;
+                if self.data.prefs.probe == probe {
+                    return Ok(None);
+                }
                 let change = if self.data.prefs.groups.is_empty() {
                     Change::Preferences
                 } else {
@@ -434,6 +484,7 @@ impl Worker {
                 })?;
                 self.cancel_test();
                 self.latency.clear();
+                self.reports.retain(|_, report| report.clear_timing());
                 Ok(Some("延迟测试设置已更新".into()))
             }
             Command::MenuSpeed(value) => self.edit(Change::Preferences, |next| {
@@ -631,15 +682,23 @@ impl Worker {
     /// cannot silently turn a working session into Concord's fallback profile.
     fn commit(&mut self, mut next: Library, change: Change) -> Result<()> {
         next.reconcile()?;
+        // Finish encryption, writing and fsync before changing a running
+        // session. A rejected candidate simply drops this unpublished file.
+        let staged = self.vault.stage(&next)?;
         let previous = self.runtime.status();
         if next.prefs.selected.is_none() && previous != Run::Off {
             self.stop()?;
         }
-        let result = self
-            .runtime
-            .change(&change, &next)
-            .and_then(|_| self.vault.save(&next));
-        if let Err(error) = result {
+        if let Err(error) = self.runtime.change(&change, &next) {
+            // A definite rejection kept the old generation. A broken channel
+            // may have lost the commit reply, so release its lease immediately.
+            if self.runtime.check().is_err() && self.runtime.status() == Run::Off {
+                self.meter.stopped();
+            }
+            return Err(error);
+        }
+        if let Err(error) = staged.commit() {
+            // Only a failed final rename requires cross-process compensation.
             let rollback = self
                 .runtime
                 .change(&change, &self.data)
@@ -672,17 +731,17 @@ impl Worker {
         Ok(())
     }
 
-    fn sample(&mut self) -> Result<()> {
+    fn sample(&mut self, refresh: bool) -> Result<()> {
         if let Some(core) = self.runtime.core() {
             self.meter
-                .sample(core, &self.data, &mut self.vault, self.watching)?;
+                .sample(core, &self.data, &mut self.vault, refresh && self.watching)?;
         }
         Ok(())
     }
 
     fn stop(&mut self) -> Result<()> {
         // Always release system settings even if sampling or saving failed.
-        let sampled = self.sample();
+        let sampled = self.sample(false);
         let saved = self.meter.flush(&mut self.vault);
         self.runtime.switch(Run::Off, &self.data)?;
         self.reports.clear();
@@ -754,139 +813,9 @@ impl Worker {
             )
         }))
     }
-
-    fn cancel_test(&mut self) {
-        self.generation += 1;
-        self.measuring = false;
-        if let Some(cancelled) = self.test.take() {
-            cancelled.cancel();
-        }
-    }
-
-    fn diagnose(&mut self, ids: Vec<String>, kind: Check) -> Result<Option<String>> {
-        ensure!(self.test.is_none(), "已有检测正在进行");
-        let total = ids.len();
-        let mut valid = self.data.exit_ids();
-        ensure!(
-            total > 0 && ids.iter().all(|id| valid.remove(id.as_str())),
-            "所选节点已变化"
-        );
-        ensure!(
-            kind != Check::Tcp || ids.iter().all(|id| !id.starts_with("g-")),
-            "TCP 仅测试具体节点"
-        );
-        self.cancel_test();
-        let generation = self.generation;
-        let cancel = Arc::new(Cancellation::default());
-        let stop = cancel.clone();
-        let sender = self.requests.clone();
-        let data = self.data.clone();
-        let job = kind.clone();
-        thread::Builder::new()
-            .name("starter-diagnostics".into())
-            .spawn(move || {
-                // Sequential throughput tests never compete for bandwidth.
-                // Keep each result independent when one endpoint fails.
-                for (i, id) in ids.into_iter().enumerate() {
-                    if stop.stopped() {
-                        break;
-                    }
-                    let result = diagnostics::run(&data, &id, &job, &stop);
-                    if stop.stopped()
-                        || sender
-                            .send(Message::Checked {
-                                generation,
-                                id,
-                                kind: job.clone(),
-                                result,
-                                done: i + 1,
-                                total,
-                            })
-                            .is_err()
-                    {
-                        break;
-                    }
-                }
-            })?;
-        self.test = Some(cancel);
-        self.measuring = kind == Check::Bandwidth;
-        if self.measuring {
-            self.benchmark = None;
-        }
-        Ok(Some(format!("{} · 0 / {total}", kind.label())))
-    }
-
-    fn test(&mut self, targets: DelayTargets) -> Result<Option<String>> {
-        ensure!(self.test.is_none(), "正在测速");
-        let ids: Vec<_> = match targets {
-            DelayTargets::All => self
-                .data
-                .endpoints()
-                .filter(|n| !self.data.prefs.disabled.contains(&n.id))
-                .map(|node| node.id.clone())
-                .collect(),
-            DelayTargets::Only(ids) => {
-                let mut available = self.data.exit_ids();
-                ensure!(
-                    ids.iter().all(|id| available.remove(id.as_str())),
-                    "待测节点已变更，请重新选择"
-                );
-                ids
-            }
-        };
-        let total = ids.len();
-        ensure!(total > 0, "请选择要测试的节点");
-        let probe = self.data.prefs.probe.clone();
-        let data = self.data.diagnostic(&ids)?;
-        let profile = data.profile(0)?;
-        let selection = data.selection()?;
-        self.cancel_test();
-        let generation = self.generation;
-        let cancelled = Arc::new(Cancellation::default());
-        let stop = cancelled.clone();
-        let send = self.requests.clone();
-        for id in &ids {
-            self.latency.remove(id);
-        }
-        thread::Builder::new()
-            .name("starter-proxy-test".into())
-            .spawn(move || {
-                let measure = || -> Result<()> {
-                    let mut core = stop.launch()?;
-                    core.apply(profile, selection)?;
-                    // One UI snapshot includes every node's display fields.
-                    // Coalesce fast batches instead of rebuilding it hundreds
-                    // of times when many nodes immediately refuse connections.
-                    let mut results = Vec::new();
-                    let mut done = 0;
-                    let mut published = Instant::now();
-                    for batch in ids.chunks(8) {
-                        if stop.stopped() {
-                            break;
-                        }
-                        results.extend(core.delays(batch, &probe)?);
-                        done += batch.len();
-                        if done == total || published.elapsed() >= Duration::from_millis(150) {
-                            let update = Message::Measured {
-                                generation,
-                                results: std::mem::take(&mut results),
-                                done,
-                                total,
-                            };
-                            if send.send(update).is_err() {
-                                break;
-                            }
-                            published = Instant::now();
-                        }
-                    }
-                    Ok(())
-                };
-                let _ = send.send(Message::Finished(generation, measure()));
-            })?;
-        self.test = Some(cancelled);
-        Ok(Some(format!("正在测延迟 · 0 / {total}")))
-    }
 }
+
+mod probes;
 
 fn load(draft: Library, inputs: Vec<Import>) -> Result<Loaded> {
     let mut core = Core::launch()?;

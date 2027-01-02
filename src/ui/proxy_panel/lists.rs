@@ -1,6 +1,7 @@
 //! Virtualized rows for large subscriptions, application catalogs and live
 //! connections. A cursor indexes the filtered view, never the underlying data.
 use super::*;
+use gpui_kit::component::tooltip::Tooltip;
 use std::collections::HashSet;
 
 impl Panel {
@@ -31,6 +32,7 @@ impl Panel {
                 .map(|(i, _)| i)
                 .collect(),
             (Step::List, Page::Apps) => self.app_rows(&filter),
+            (Step::Assign(_), _) if !self.app_draft.uses_proxy() => Vec::new(),
             (Step::Assign(_) | Step::Rule(..) | Step::Unmatched, _) | (_, Page::Nodes) => {
                 let mut indices: Vec<_> = self
                     .state
@@ -130,8 +132,8 @@ impl Panel {
         if self.step == Step::Unmatched {
             self.saving = true;
             self.send(Command::Unmatched(target), cx);
-        } else if let Step::Assign(path) = self.step.clone() {
-            self.save_app(path, target, cx);
+        } else if matches!(self.step, Step::Assign(_)) {
+            self.choose_app_exit(target.fixed_id().map(str::to_owned), cx);
         } else if let Step::Rule(index, kind) = self.step {
             let value = self.value.read(cx).value().trim().to_owned();
             let rule = Rule {
@@ -219,14 +221,23 @@ impl Panel {
                     )
                     .child(self.browse_app_button(compact, cx));
             }
-            (Step::Assign(_) | Step::Rule(..) | Step::Unmatched, _) => {
-                body = body.child(if let Step::Assign(path) = &self.step {
-                    self.app_header(path, compact, cx)
-                } else {
-                    self.rule_header(cx)
-                });
+            (Step::Assign(path), _) => {
+                body = body.child(self.app_header(path, compact, cx));
+                if !self.app_draft.uses_proxy() {
+                    return body.into_any_element();
+                }
+                top = top.child(
+                    Button::new("app-follow")
+                        .small()
+                        .label("跟随当前节点")
+                        .when(self.app_draft.node.is_none(), |b| b.primary())
+                        .disabled(self.saving)
+                        .on_click(cx.listener(|this, _, _, cx| this.choose_app_exit(None, cx))),
+                );
+            }
+            (Step::Rule(..) | Step::Unmatched, _) => {
+                body = body.child(self.rule_header(cx));
                 let current = match &self.step {
-                    Step::Assign(path) => self.assignment(path).map(|r| &r.target),
                     Step::Unmatched => Some(&self.state.prefs.unmatched),
                     Step::Rule(Some(i), _) => {
                         self.state.prefs.network_rules.get(*i).map(|r| &r.target)
@@ -234,6 +245,17 @@ impl Panel {
                     _ => None,
                 };
                 top = top
+                    .when(self.step == Step::Unmatched, |top| {
+                        top.child(
+                            Button::new("default-smart")
+                                .small()
+                                .label("智能分流")
+                                .when(current == Some(&Target::Smart), |b| b.primary())
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.save_target(Target::Smart, window, cx)
+                                })),
+                        )
+                    })
                     .child(
                         Button::new("app-direct")
                             .small()
@@ -436,7 +458,7 @@ impl Panel {
                 (Step::List, Page::Apps)
                     if self.configured_only && self.state.prefs.rules.is_empty() =>
                 {
-                    "尚未配置应用，在「全部」中选择一个应用即可指定出口"
+                    "尚无单独策略，所有应用沿用默认分流"
                 }
                 (Step::List, Page::Rules) => "添加规则，按站点分类、IP 地区或自定义规则集分流",
                 (Step::List, Page::Connections) if !self.connection_view.live() => {
@@ -446,6 +468,9 @@ impl Panel {
                     "开启代理后可查看活动连接"
                 }
                 (Step::List, Page::Connections) => "暂无匹配的活动连接",
+                (Step::Assign(_), _) if self.state.nodes.is_empty() => {
+                    "可先保存设置，导入订阅后将跟随当前节点"
+                }
                 (Step::List, Page::Nodes) if self.state.nodes.is_empty() => {
                     "还没有节点，手动添加或从订阅配置导入"
                 }
@@ -457,8 +482,10 @@ impl Panel {
             uniform_list(
                 "proxy-list",
                 self.rows.len(),
-                cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
-                    range.filter_map(|i| this.row(i, cx)).collect::<Vec<_>>()
+                cx.processor(move |this, range: std::ops::Range<usize>, _, cx| {
+                    range
+                        .filter_map(|i| this.row(i, compact, cx))
+                        .collect::<Vec<_>>()
                 }),
             )
             .track_scroll(&self.scroll)
@@ -469,12 +496,12 @@ impl Panel {
         .into_any_element()
     }
 
-    fn row(&mut self, i: usize, cx: &Context<Self>) -> Option<AnyElement> {
+    fn row(&mut self, i: usize, compact: bool, cx: &Context<Self>) -> Option<AnyElement> {
         let index = *self.rows.get(i)?;
         Some(match (&self.step, self.page) {
             (Step::List, Page::Apps) => self.app_row(index, cx),
             (Step::Assign(_) | Step::Rule(..) | Step::Unmatched, _) | (_, Page::Nodes) => {
-                self.node_row(i, index, cx)
+                self.node_row(i, index, compact, cx)
             }
             (_, Page::Rules) => self.network_row(index, cx),
             (_, Page::Connections) => self.connection_row(index, cx),
@@ -482,7 +509,7 @@ impl Panel {
         })
     }
 
-    fn node_row(&self, i: usize, index: usize, cx: &Context<Self>) -> AnyElement {
+    fn node_row(&self, i: usize, index: usize, compact: bool, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let node = &self.state.nodes[index];
         let choosing = self.batch.active && matches!(self.step, Step::List | Step::Retarget);
@@ -492,12 +519,8 @@ impl Panel {
             group.members.contains(&node.id)
         } else if self.step == Step::Unmatched {
             self.state.prefs.unmatched == Target::Node(node.id.clone())
-        } else if let Step::Assign(path) = &self.step {
-            self.state
-                .prefs
-                .rules
-                .iter()
-                .any(|r| r.path == *path && r.target == Target::Node(node.id.clone()))
+        } else if matches!(self.step, Step::Assign(_)) {
+            self.app_draft.node.as_ref() == Some(&node.id)
         } else if let Step::Rule(index, _) = &self.step {
             index
                 .and_then(|i| self.state.prefs.network_rules.get(i))
@@ -509,19 +532,24 @@ impl Panel {
         let ping = id.clone();
         let check = id.clone();
         let unavailable = self.state.unavailable.contains(&node.id);
-        let detail = if unavailable {
-            format!(
-                "{} · {}",
-                if node.details.is_some() {
-                    "已停用"
-                } else {
-                    "无可用成员"
-                },
-                node.source
-            )
-        } else {
-            node.source.clone()
-        };
+        let actions = !choosing && self.step == Step::List;
+        let blocked = self.state.testing || self.state.busy;
+        let mut detail = Vec::with_capacity(3);
+        if unavailable {
+            detail.push(if node.details.is_some() {
+                "已停用"
+            } else {
+                "无可用成员"
+            });
+        }
+        detail.push(&node.protocol);
+        let summary = actions.then(|| self.service_summary(&id)).flatten();
+        if let Some(summary) = &summary {
+            detail.push(summary.as_str());
+        }
+        if !node.source.is_empty() && (!compact || detail.len() == 1) {
+            detail.push(&node.source);
+        }
         let width = if active { 5. } else { 1. };
         div()
             .id(("proxy-node", index))
@@ -530,12 +558,18 @@ impl Panel {
             .h(px(55.))
             .flex()
             .items_center()
-            .gap_3()
+            .gap(px(6.))
             .px_2()
-            .rounded_md()
+            .rounded(px(10.))
             .when(active, |d| d.bg(theme.accent))
             .when(!active && self.cursor == i, |d| d.bg(theme.muted))
-            .hover(|d| d.bg(theme.accent))
+            .hover(|d| {
+                d.bg(if active {
+                    theme.background.blend(theme.primary.opacity(0.19))
+                } else {
+                    theme.background.blend(theme.primary.opacity(0.07))
+                })
+            })
             .child(
                 div()
                     .id(("choose-node", index))
@@ -544,11 +578,20 @@ impl Panel {
                     .min_w_0()
                     .h_full()
                     .cursor_pointer()
+                    .when(actions, |d| {
+                        let action = if active { "当前节点" } else { "切换到" };
+                        let tip = format!(
+                            "{action}「{}」\n{} · {}",
+                            node.name, node.protocol, node.source
+                        );
+                        d.tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                    })
                     .flex()
                     .items_center()
                     .gap_3()
                     .child(
                         div()
+                            .flex_shrink_0()
                             .size(px(15.))
                             .when(!choosing, |d| d.rounded_full())
                             .when(choosing, |d| d.rounded_sm())
@@ -560,41 +603,52 @@ impl Panel {
                             }),
                     )
                     .child(
-                        two_lines(node.name.clone(), detail, cx)
+                        two_lines(node.name.clone(), detail.join(" · "), cx)
                             .when(unavailable, |d| d.text_color(theme.muted_foreground)),
                     )
-                    .child(muted(node.protocol.clone(), cx).w(px(78.)).truncate())
-                    .child(self.delay_label(node.latency, cx))
+                    .when(!actions, |d| d.child(self.delay_label(node.latency, cx)))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.cursor = i;
                         this.pick_node(id.clone(), window, cx);
                     })),
             )
-            .when(!choosing, |d| {
-                d.children(self.group_action(node, index, cx))
-            })
-            .when(!choosing && self.step == Step::List, |d| {
+            .when(actions, |d| {
                 d.child(
-                    Button::new(("node-check", index))
-                        .small()
-                        .ghost()
-                        .label("诊断")
-                        .tooltip("出口 IP、服务、TCP、UDP 和上下行测速")
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.open_checks(vec![check.clone()], window, cx)
-                        })),
+                    self.delay_label(node.latency, cx)
+                        .w(px(56.))
+                        .mr_1()
+                        .flex_shrink_0(),
                 )
             })
             .when(!choosing, |d| {
                 d.child(
-                    Button::new(("node-delay", index))
-                        .small()
-                        .ghost()
-                        .icon(IconName::Activity)
-                        .tooltip("测试延迟")
-                        .disabled(self.state.testing || self.state.busy)
+                    action_button(("node-delay", index), cx)
+                        .when(!actions || !compact, |b| b.icon(IconName::Activity))
+                        .when(actions, |b| b.label("测延迟"))
+                        .tooltip(if self.state.prefs.probe.unified {
+                            "统一延迟 · 优先测复用连接的响应时间"
+                        } else {
+                            "首次延迟 · 包括建连和请求响应"
+                        })
+                        .disabled(blocked)
+                        .when(blocked, |b| b.cursor_default())
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.send(Command::Test(DelayTargets::Only(vec![ping.clone()])), cx)
+                        })),
+                )
+                .children(self.group_action(node, index, compact, cx))
+            })
+            .when(actions, |d| {
+                d.child(
+                    action_button(("node-check", index), cx)
+                        .bg(theme.accent)
+                        .border_color(theme.primary.opacity(0.25))
+                        .text_color(theme.primary)
+                        .label("服务与诊断")
+                        .child(Icon::new(IconName::ChevronRight).with_size(px(14.)))
+                        .tooltip(format!("查看「{}」的服务和线路详情，不切换节点", node.name))
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.open_checks(vec![check.clone()], window, cx)
                         })),
                 )
             })

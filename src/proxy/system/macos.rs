@@ -1,6 +1,8 @@
-//! The native adapter is deliberately small. Use a single locked preferences
-//! session per transaction instead of parsing localized networksetup output or
-//! committing HTTP, HTTPS and SOCKS in three separate operations.
+//! Read snapshots via SystemConfiguration. Most administrator accounts can
+//! write proxy settings with Apple's networksetup without an authorization
+//! dialog. Retain the locked API for configurations the CLI cannot represent.
+mod networksetup;
+
 use super::State;
 use anyhow::{Context, Result, ensure};
 use objc2_core_foundation::{
@@ -16,7 +18,17 @@ use objc2_system_configuration::{
 use plist::Dictionary;
 use std::{io::Cursor, ptr};
 
-pub(super) struct Authorization(AuthorizationRef);
+pub(super) fn change(
+    ids: Option<&State>,
+    edit: impl FnOnce(&mut State) -> Result<()>,
+) -> Result<()> {
+    if let Some(services) = networksetup::Services::current(ids)? {
+        return services.change(edit);
+    }
+    Authorization::new()?.change(ids, edit)
+}
+
+struct Authorization(AuthorizationRef);
 
 impl Drop for Authorization {
     fn drop(&mut self) {
@@ -28,7 +40,7 @@ impl Drop for Authorization {
 }
 
 impl Authorization {
-    pub fn new() -> Result<Self> {
+    fn new() -> Result<Self> {
         let mut auth = ptr::null();
         // SAFETY: no rights or environment are supplied. macOS authorizes
         // the preferences operation itself, without running Starter as root.
@@ -49,7 +61,7 @@ impl Authorization {
 
     /// When recovering, visit the saved service IDs even after switching
     /// network locations. Do not touch unrelated or newly created services.
-    pub fn change(
+    fn change(
         &self,
         ids: Option<&State>,
         edit: impl FnOnce(&mut State) -> Result<()>,

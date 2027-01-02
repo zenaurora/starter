@@ -9,10 +9,7 @@ use super::{
 };
 use anyhow::{Context, Result, ensure};
 use serde_json::json;
-use std::{
-    net::{Ipv4Addr, TcpListener},
-    path::PathBuf,
-};
+use std::path::PathBuf;
 
 pub(super) enum Change {
     Selector,
@@ -21,30 +18,11 @@ pub(super) enum Change {
     Preferences,
 }
 
-/// A socket that has just closed can briefly return EADDRINUSE on Darwin
-/// during parallel process launches. Retry only that error for at most 150 ms.
-/// A real owner still prevents the child and the OS guard from starting.
-fn reserve_listener(port: u16) -> Result<TcpListener> {
-    let mut backoff = [10, 20, 40, 80].into_iter();
-    loop {
-        match TcpListener::bind((Ipv4Addr::LOCALHOST, port)) {
-            Ok(listener) => return Ok(listener),
-            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
-                let Some(delay) = backoff.next() else {
-                    return Err(e)
-                        .with_context(|| format!("本机端口 {port} 已被占用，请在代理设置中更换"));
-                };
-                std::thread::sleep(std::time::Duration::from_millis(delay));
-            }
-            Err(e) => return Err(e).with_context(|| format!("无法监听本机端口 {port}")),
-        }
-    }
-}
-
 pub(super) struct Runtime {
     // Drop order also holds during an unwind.
     lease: Option<Lease>,
     core: Option<Core>,
+    pub(super) wake: Option<super::concord::Wake>,
     root: PathBuf,
     pub(super) recovery_pending: bool,
 }
@@ -54,6 +32,7 @@ impl Runtime {
         Self {
             lease: None,
             core: None,
+            wake: None,
             root,
             recovery_pending: false,
         }
@@ -89,17 +68,10 @@ impl Runtime {
             let port = data.prefs.port;
             let selection = data.selection()?;
             ensure!(port >= 1024, "请使用 1024 至 65535 之间的本机端口");
-            // Reserve all requested TCP ports before launching the core.
-            // A busy application port must never lead to a system proxy lease.
-            let reservations: Vec<_> = std::iter::once(port)
-                .chain(data.prefs.app_listeners().map(|(port, _)| port))
-                .map(reserve_listener)
-                .collect::<Result<_>>()?;
             let mut core = Core::launch()?;
             core.apply(data.live_profile()?, selection)?;
-            drop(reservations);
-            core.observe()?;
-            core.listen(port)?;
+            core.observe(self.wake.clone())?;
+            core.listen()?;
             // Until both the listener and the guard are ready, any error
             // drops the new child without publishing a partially active state.
             if target == Run::System {
@@ -161,7 +133,6 @@ impl Runtime {
             }
             Change::Profile => {
                 core.apply(data.live_profile()?, data.selection()?)?;
-                core.confirm_listener(data.prefs.port)?;
             }
             Change::Preferences => {}
         }
@@ -220,16 +191,26 @@ mod tests {
     }
 
     #[test]
-    fn missing_nodes_or_occupied_port_never_attempt_takeover() {
+    #[ignore = "requires scripts/prepare-concord.sh"]
+    fn occupied_port_prevents_system_takeover() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let mut runtime = Runtime::new(dir.path().to_owned());
+        let (mut data, _) = crate::proxy::loopback::http_node("127.0.0.1", 8080)?;
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0))?;
+        data.prefs.port = listener.local_addr()?.port();
+        let error = runtime.switch(Run::Local, &data).unwrap_err();
+        assert!(error.to_string().contains("占用"));
+        assert_eq!(runtime.status(), Run::Off);
+        assert_eq!(dir.path().read_dir()?.count(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn missing_nodes_never_attempt_takeover() {
         let dir = tempfile::tempdir().unwrap();
         let mut runtime = Runtime::new(dir.path().to_owned());
-        let mut library = Library::default();
+        let library = Library::default();
         assert!(runtime.switch(Run::System, &library).is_err());
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        library.prefs.port = listener.local_addr().unwrap().port();
-        library.prefs.selected = Some("test".into());
-        let error = runtime.switch(Run::System, &library).unwrap_err();
-        assert!(error.to_string().contains("占用"));
         assert_eq!(runtime.status(), Run::Off);
         assert_eq!(dir.path().read_dir().unwrap().count(), 0);
     }

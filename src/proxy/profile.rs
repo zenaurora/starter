@@ -1,7 +1,7 @@
 //! The only translation from Starter policy into a Concord profile. Treat
 //! displayed node names and paths as data, never as fragments of a Clash rule.
 
-use super::{AppRule, Node, Preferences, Snapshot, Source, Target};
+use super::{AppMode, AppRule, Node, Preferences, Snapshot, Source, Target};
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -123,9 +123,38 @@ impl Library {
         snapshot
     }
 
+    fn upgrade_defaults(&mut self) {
+        if self.prefs.routing_version >= Preferences::ROUTING_VERSION {
+            return;
+        }
+        // The original install default was direct. Preserve imported rule
+        // tables and all explicit bindings. A later choice of Direct sticks.
+        if self.prefs.routing_version == 0
+            && self.prefs.unmatched == Target::Direct
+            && self.prefs.network_rules.is_empty()
+        {
+            self.prefs.unmatched = Target::Smart;
+        }
+        // A dedicated port remains reserved even when paused or only used
+        // in a saved routing profile. Never turn it into a shared listener.
+        if self.prefs.routing_version < 2
+            && self.prefs.port == 17890
+            && !self
+                .prefs
+                .rules
+                .iter()
+                .chain(self.routes.iter().flat_map(|route| &route.apps))
+                .any(|app| app.port == Some(Preferences::DEFAULT_PORT))
+        {
+            self.prefs.port = Preferences::DEFAULT_PORT;
+        }
+        self.prefs.routing_version = Preferences::ROUTING_VERSION;
+    }
+
     /// Keep the selection by identity when a subscription is reordered. Never
     /// silently send a pinned app through another node when a provider removes it.
     pub fn reconcile(&mut self) -> Result<()> {
+        self.upgrade_defaults();
         self.prefs.probe.validate()?;
         self.prefs.dns.validate()?;
         self.validate_routes()?;
@@ -160,9 +189,9 @@ impl Library {
                 ensure!(port >= 1024, "专用端口应在 1024 到 65535 之间");
                 ensure!(ports.insert(port), "端口 {port} 已分配给其他应用或主代理");
             }
-            if let Target::Node(id) = &rule.target {
+            if let Some(id) = rule.target.fixed_id() {
                 ensure!(
-                    ids.contains(id),
+                    ids.iter().any(|valid| valid == id),
                     "「{}」绑定的节点将被移除，请先更改该应用的分流规则",
                     rule.name()
                 );
@@ -249,15 +278,22 @@ impl Library {
             groups.push(visible.config(&self.prefs.probe));
         }
         let mut rules = Vec::new();
+        let mut sub_rules = serde_json::Map::new();
         // An explicitly assigned helper wins over its enclosing app. Keep
         // the user's list order unchanged when compiling first-match rules.
         let mut apps: Vec<_> = self.prefs.rules.iter().filter(|r| !r.paused).collect();
         apps.sort_by_key(|r| std::cmp::Reverse(r.path.as_os_str().len()));
         for rule in apps {
-            rules.push(format!(
-                "PROCESS-PATH-REGEX,{},{}",
-                process_pattern(&rule.path)?,
-                effective(&rule.target, &unavailable)
+            let exit = effective(&rule.target, &unavailable);
+            if rule.target.app_mode() == Some(AppMode::Smart) {
+                sub_rules
+                    .entry(smart_name(exit))
+                    .or_insert_with(|| json!(smart_rules(exit)));
+            }
+            rules.push(app_line(
+                &format!("PROCESS-PATH-REGEX,{}", process_pattern(&rule.path)?),
+                &rule.target,
+                exit,
             ));
         }
         for rule in &self.prefs.network_rules {
@@ -269,14 +305,18 @@ impl Library {
             }
             rules.push(rule.line()?);
         }
-        rules.push(format!(
-            "MATCH,{}",
-            effective(&self.prefs.unmatched, &unavailable)
-        ));
+        let fallback = &self.prefs.unmatched;
+        let exit = effective(fallback, &unavailable);
+        if fallback.app_mode() == Some(AppMode::Smart) {
+            rules.extend(smart_rules(exit));
+        } else {
+            rules.push(format!("MATCH,{exit}"));
+        }
         // JSON is a YAML subset. Serialization protects untrusted strings
         // from being interpreted as more fields or additional YAML documents.
         let mut profile = json!({
             "mixed-port": port,
+            "unified-delay": self.prefs.probe.unified,
             "allow-lan": false,
             "bind-address": "127.0.0.1",
             // Usage needs a process even when no process rule was consulted.
@@ -288,8 +328,38 @@ impl Library {
             "rule-providers": self.prefs.rule_sets.iter().map(|s|(s.name.clone(),s.config())).collect::<serde_json::Map<_,_>>(),
             "rules": rules
         });
+        if !sub_rules.is_empty() {
+            profile["sub-rules"] = Value::Object(sub_rules);
+        }
         self.prefs.dns.apply(&mut profile)?;
         Ok(profile)
+    }
+}
+
+/// Use the same classifier for an unassigned connection and every smart
+/// application. Do not resolve a foreign hostname locally just to classify it.
+fn smart_rules(exit: &str) -> Vec<String> {
+    vec![
+        "GEOIP,LAN,DIRECT,no-resolve".into(),
+        "DOMAIN-SUFFIX,cn,DIRECT".into(),
+        "GEOSITE,private,DIRECT".into(),
+        "GEOSITE,cn,DIRECT".into(),
+        "GEOIP,CN,DIRECT,no-resolve".into(),
+        format!("MATCH,{exit}"),
+    ]
+}
+
+fn smart_name(exit: &str) -> String {
+    format!("starter-smart-{exit}")
+}
+
+/// Both an explicit port and its owning process must enter the same branch.
+/// A terminal MATCH inside each branch prevents a parent app from taking over.
+pub(super) fn app_line(condition: &str, target: &Target, exit: &str) -> String {
+    if target.app_mode() == Some(AppMode::Smart) {
+        format!("SUB-RULE,({condition}),{}", smart_name(exit))
+    } else {
+        format!("{condition},{exit}")
     }
 }
 
@@ -297,7 +367,7 @@ pub(super) fn effective<'a>(
     target: &'a Target,
     unavailable: &std::collections::BTreeSet<String>,
 ) -> &'a str {
-    if let Target::Node(id) = target
+    if let Some(id) = target.fixed_id()
         && unavailable.contains(id)
     {
         "REJECT"
@@ -310,8 +380,8 @@ pub(super) fn policy(target: &Target) -> &str {
     match target {
         Target::Direct => "DIRECT",
         Target::Reject => "REJECT",
-        Target::Selected => SELECTOR,
-        Target::Node(id) => id,
+        Target::Selected | Target::Smart => SELECTOR,
+        Target::Node(id) | Target::SmartNode(id) => id,
     }
 }
 
@@ -330,7 +400,10 @@ fn process_pattern(path: &Path) -> Result<String> {
     );
     let text = path.to_str().context("应用路径无法转换为 UTF-8")?;
     ensure!(!text.chars().any(char::is_control), "应用路径包含控制字符");
-    let escaped = regex::escape(text).replace(',', r"\x2c");
+    let escaped = regex::escape(text)
+        .replace(',', r"\x2c")
+        .replace(r"\(", r"\x28")
+        .replace(r"\)", r"\x29");
     Ok(format!("^{escaped}/Contents/"))
 }
 
@@ -349,6 +422,105 @@ mod tests {
         assert!(!regex.is_match("/Applications/A+, [B].app.bak/Contents/MacOS/app"));
         assert!(!regex.is_match("/tmp/Applications/A+, [B].app/Contents/MacOS/app"));
         assert!(process_pattern(Path::new("Foo.app")).is_err());
+    }
+
+    #[test]
+    fn old_install_default_upgrades_once_without_rewriting_pins() -> Result<()> {
+        let mut old = Library::default();
+        old.prefs.port = 17890;
+        old.prefs.unmatched = Target::Direct;
+        old.route(AppRule::new("/Applications/Direct.app", Target::Direct))?;
+        old.route(AppRule::new("/Applications/Pinned.app", Target::Selected))?;
+        let mut json = serde_json::to_value(&old)?;
+        json["prefs"]
+            .as_object_mut()
+            .unwrap()
+            .remove("routing_version");
+        let mut upgraded: Library = serde_json::from_value(json)?;
+        upgraded.reconcile()?;
+        assert_eq!(upgraded.prefs.unmatched, Target::Smart);
+        assert_eq!(upgraded.prefs.port, 7890);
+        assert_eq!(upgraded.prefs.rules, old.prefs.rules);
+        upgraded.prefs.unmatched = Target::Direct;
+        upgraded.prefs.port = 17890;
+        let mut reopened: Library = serde_json::from_value(serde_json::to_value(&upgraded)?)?;
+        reopened.reconcile()?;
+        assert_eq!(reopened.prefs.unmatched, Target::Direct);
+        assert_eq!(reopened.prefs.port, 17890);
+        Ok(())
+    }
+
+    #[test]
+    fn shared_port_upgrade_respects_custom_ports_and_reserved_app_ports() -> Result<()> {
+        let mut old = Library::default();
+        old.prefs.routing_version = 1;
+        old.prefs.port = 8080;
+        old.prefs.unmatched = Target::Direct;
+        let mut custom = old.clone();
+        custom.reconcile()?;
+        assert_eq!(custom.prefs.port, 8080);
+        assert_eq!(custom.prefs.unmatched, Target::Direct);
+
+        old.prefs.port = 17890;
+        let mut app = AppRule::new("/Applications/Reserved.app", Target::Selected);
+        app.port = Some(7890);
+        app.paused = true;
+        old.prefs.rules.push(app);
+        let mut paused = old.clone();
+        paused.reconcile()?;
+        assert_eq!(paused.prefs.port, 17890);
+        old.save_route("Saved".into(), false)?;
+        old.prefs.rules.clear();
+        old.reconcile()?;
+        assert_eq!(old.prefs.port, 17890);
+        old.activate_route("Saved")?;
+        assert_eq!(old.prefs.rules[0].port, Some(7890));
+        Ok(())
+    }
+
+    #[test]
+    fn smart_pins_are_shared_fail_closed_and_retarget_without_changing_mode() -> Result<()> {
+        use crate::proxy::{BatchAction, loopback::http_node};
+        let (mut lib, first) = http_node("127.0.0.1", 4100)?;
+        let mut second = lib.feeds[0].nodes[0].clone();
+        second.id = "second".into();
+        lib.feeds[0].nodes.push(second);
+        for name in ["Chrome", "Safari"] {
+            lib.route(AppRule::new(
+                format!("/Applications/{name}.app"),
+                Target::SmartNode(first.clone()),
+            ))?;
+        }
+        lib.reconcile()?;
+        assert_eq!(
+            lib.prefs.references(&HashSet::from([first.clone()])).len(),
+            3
+        );
+        let profile = lib.profile(0)?;
+        assert_eq!(profile["sub-rules"].as_object().unwrap().len(), 1);
+        lib.batch(vec![first.clone()], BatchAction::Pause)?;
+        let profile = lib.profile(0)?;
+        assert_eq!(
+            profile["sub-rules"]["starter-smart-REJECT"]
+                .as_array()
+                .unwrap()
+                .last(),
+            Some(&json!("MATCH,REJECT"))
+        );
+        lib.batch(
+            vec![first],
+            BatchAction::Remove {
+                replacement: Some("second".into()),
+            },
+        )?;
+        lib.reconcile()?;
+        assert!(
+            lib.prefs
+                .rules
+                .iter()
+                .all(|rule| rule.target == Target::SmartNode("second".into()))
+        );
+        Ok(())
     }
 
     #[test]
@@ -374,6 +546,7 @@ mod tests {
             library.route(AppRule::new(path.clone(), target)).unwrap();
         }
         library.prefs.selected = Some("n2".into());
+        library.prefs.unmatched = Target::Direct;
         let config = library.profile(17890).unwrap();
         assert_eq!(
             config["rules"],

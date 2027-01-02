@@ -61,7 +61,7 @@ impl Panel {
 
     pub(super) fn rule_header(&self, cx: &Context<Self>) -> AnyElement {
         let title = match &self.step {
-            Step::Unmatched => "为未匹配的流量选择默认出口".into(),
+            Step::Unmatched => "智能分流会直连中国大陆和局域网，其余流量跟随当前节点".into(),
             _ => "设置匹配条件，再选择出口".to_string(),
         };
         let mut header = div()
@@ -282,6 +282,7 @@ impl Panel {
         &self,
         node: &starter::proxy::Node,
         index: usize,
+        compact: bool,
         cx: &Context<Self>,
     ) -> Option<AnyElement> {
         if let Step::Group(group) = &self.step {
@@ -312,10 +313,9 @@ impl Panel {
         if node.details.is_some() {
             let id = node.id.clone();
             return Some(
-                Button::new(("node-edit", index))
-                    .icon(IconName::Pencil)
-                    .small()
-                    .ghost()
+                action_button(("node-edit", index), cx)
+                    .when(!compact, |b| b.icon(IconName::Pencil))
+                    .label("编辑")
                     .tooltip("编辑节点")
                     .on_click(
                         cx.listener(move |this, _, window, cx| {
@@ -333,10 +333,9 @@ impl Panel {
             .find(|g| g.id == node.id)?
             .clone();
         Some(
-            Button::new(("group-edit", index))
-                .icon(IconName::Pencil)
-                .small()
-                .ghost()
+            action_button(("group-edit", index), cx)
+                .when(!compact, |b| b.icon(IconName::Pencil))
+                .label("编辑")
                 .tooltip("编辑策略组")
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.edit_group(group.clone(), window, cx)

@@ -208,6 +208,20 @@ pub fn reveal(path: &Path) -> Result<()> {
     Ok(())
 }
 
+// GPUI creates PopUp as a nonactivating NSPanel. Floating level keeps
+// system IME candidates visible above it, including in a full-screen Space.
+const FLOATING_LEVEL: isize = 3;
+
+fn launcher_behavior(current: usize, supports_all_apps: bool) -> usize {
+    let mut flags = current | (1 << 0) | (1 << 8); // CanJoinAllSpaces, FullScreenAuxiliary
+    if supports_all_apps {
+        // Primary, Auxiliary and CanJoinAllApplications are mutually exclusive.
+        flags &= !((1 << 16) | (1 << 17));
+        flags |= 1 << 18;
+    }
+    flags
+}
+
 /// Let the floating launcher join the current app's Space, including full screen.
 pub fn configure_launcher_window(window: &Window) {
     use objc2::{msg_send, runtime::AnyObject};
@@ -222,17 +236,9 @@ pub fn configure_launcher_window(window: &Window) {
             let view = handle.ns_view.as_ptr().cast::<AnyObject>();
             let native_window: *mut AnyObject = msg_send![view, window];
             if let Some(native_window) = native_window.as_ref() {
-                // GPUI creates PopUp as a nonactivating NSPanel, but at a menu
-                // level that covers IME candidates. Use Floating level.
-                let _: () = msg_send![native_window, setLevel: 3isize];
-                let mut behavior: usize = msg_send![native_window, collectionBehavior];
-                behavior |= (1 << 0) | (1 << 8); // CanJoinAllSpaces, FullScreenAuxiliary
-                if objc2::available!(macos = 13.0) {
-                    // Primary, Auxiliary and CanJoinAllApplications are mutually
-                    // exclusive. The latter is intended for system overlays.
-                    behavior &= !((1 << 16) | (1 << 17));
-                    behavior |= 1 << 18;
-                }
+                let _: () = msg_send![native_window, setLevel: FLOATING_LEVEL];
+                let current: usize = msg_send![native_window, collectionBehavior];
+                let behavior = launcher_behavior(current, objc2::available!(macos = 13.0));
                 let _: () = msg_send![native_window, setCollectionBehavior: behavior];
                 let _: () = msg_send![native_window, setHidesOnDeactivate: false];
             }
@@ -326,4 +332,27 @@ pub fn resize_centered(window: &Window, size: gpui::Size<gpui::Pixels>, cx: &App
             }
         })
         .detach();
+}
+
+#[cfg(test)]
+mod window_tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn space_flags_are_idempotent_and_leave_unrelated_bits_intact(
+            current in any::<usize>(), modern in any::<bool>()
+        ) {
+            let flags = launcher_behavior(current, modern);
+            prop_assert_eq!(launcher_behavior(flags, modern), flags);
+            prop_assert_eq!(flags & 0x101, 0x101);
+            let managed = if modern { 0x70101 } else { 0x101 };
+            prop_assert_eq!(flags & !managed, current & !managed);
+            if modern {
+                prop_assert_eq!((flags >> 16) & 7, 4);
+            }
+            prop_assert_eq!(FLOATING_LEVEL, 3);
+        }
+    }
 }

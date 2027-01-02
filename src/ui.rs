@@ -1,15 +1,22 @@
 mod clipboard_panel;
 mod error_dialog;
 mod launcher_commands;
+mod lifecycle;
 mod monitor_panel;
+mod preview;
 mod proxy_panel;
 mod reminder_panel;
+mod results_view;
 mod search_scope;
+mod settings_host;
+mod software_host;
 mod software_panel;
 mod task_terminal;
 #[cfg(test)]
 mod tests;
+mod uninstall_host;
 mod uninstall_task;
+mod updates_host;
 mod wallpapers;
 mod workbench;
 
@@ -70,6 +77,27 @@ enum ActiveView {
     UninstallConfirmation,
     ErrorDialog,
     ClipboardPreview,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum WindowAction {
+    Hide,
+    Close,
+    Quit,
+}
+
+// These shortcuts take precedence over settings, dialogs and IME composition.
+// With no tray or hotkey, a hidden launcher could be impossible to reopen.
+fn window_action(key: &str, modifiers: Modifiers, shell_ready: bool) -> Option<WindowAction> {
+    if !modifiers.platform || modifiers.shift || modifiers.alt {
+        return None;
+    }
+    match key {
+        "q" if !modifiers.control => Some(WindowAction::Quit),
+        "w" if shell_ready => Some(WindowAction::Hide),
+        "w" => Some(WindowAction::Close),
+        _ => None,
+    }
 }
 
 pub struct Launcher {
@@ -152,6 +180,8 @@ pub struct Launcher {
     // 任务保存创建时的代号，醒来后只有代号仍一致，才允许继续检查是否隐藏。
     // 递增不会立刻终止旧任务；旧任务仍会醒来，但比较不通过就不会操作窗口。
     activation_generation: u64,
+    window_base_size: Option<Size<Pixels>>,
+    window_applied_size: Option<Size<Pixels>>,
     searching: bool,
     choosing_scope: bool,
     file_cache_timer: Option<Task<()>>,
@@ -162,7 +192,137 @@ pub struct Launcher {
     _tasks: Vec<Task<()>>,
 }
 
+/// External resources are injected once. Preview and tests use disconnected
+/// senders and start neither native services nor background workers.
+struct Services {
+    shell: Option<Shell>,
+    worker: async_channel::Sender<worker::Command>,
+    icons: Icons,
+    reminder_worker: async_channel::Sender<reminders::Command>,
+    clipboard_worker: async_channel::Sender<clipboard::Command>,
+    clipboard_root: PathBuf,
+    monitor_worker: Option<std::sync::mpsc::Sender<bool>>,
+}
+
 impl Launcher {
+    fn initial(
+        input: Entity<InputState>,
+        config: Config,
+        config_path: PathBuf,
+        history: History,
+        services: Services,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let Services {
+            shell,
+            worker,
+            icons,
+            reminder_worker,
+            clipboard_worker,
+            clipboard_root,
+            monitor_worker,
+        } = services;
+        Self {
+            input,
+            settings: None,
+            settings_subscription: None,
+            settings_return_view: None,
+            workbench: None,
+            proxy: Default::default(),
+            active_view: ActiveView::Launcher,
+            workbench_subscription: None,
+            software_panel: None,
+            software_inventory: Default::default(),
+            software_subscription: None,
+            error_dialog: None,
+            error_dialog_subscription: None,
+            icons,
+            home_display: dirs::home_dir()
+                .map(|p| p.display().to_string())
+                .unwrap_or_default(),
+            config,
+            config_path,
+            wallpaper_timer: None,
+            shell,
+            history,
+            clipboard_entries: Vec::new(),
+            clipboard_root,
+            clipboard_preview: Default::default(),
+            clipboard_worker,
+            clipboard_restore_pending: false,
+            clipboard_hide_after_restore: false,
+            clipboard_error: None,
+            uninstall_targets: Vec::new(),
+            uninstall_confirmation: None,
+            uninstall_busy: false,
+            uninstall_task: None,
+            uninstall_task_subscription: None,
+            power_confirmation: None,
+            power_busy: false,
+            reminder_entries: Vec::new(),
+            reminder_worker,
+            reminder_panel: None,
+            reminder_subscription: None,
+            reminder_draft: None,
+            reminder_pending: false,
+            reminder_feedback: None,
+            notification_warning: None,
+            dashboard: Default::default(),
+            monitor_snapshot: None,
+            monitor_ranked: Arc::from([]),
+            monitor_worker,
+            monitor_sampling: false,
+            monitor_sort: monitor::Sort::default(),
+            monitor_selected: None,
+            monitor_scroll: UniformListScrollHandle::new(),
+            monitor_actions: None,
+            dialog_focus: cx.focus_handle(),
+            catalog: Catalog::default(),
+            candidates: Vec::new(),
+            results: Vec::new(),
+            selected: 0,
+            query: Query::parse(""),
+            generation: 0,
+            catalog_generation: 0,
+            worker,
+            cancelled: Arc::new(AtomicBool::new(false)),
+            scroll: UniformListScrollHandle::new(),
+            status: String::new(),
+            visible: true,
+            activation_generation: 0,
+            window_base_size: None,
+            window_applied_size: None,
+            searching: false,
+            choosing_scope: false,
+            file_cache_timer: None,
+            update_status: UpdateStatus::Idle,
+            update_release: None,
+            update_cancelled: Arc::new(AtomicBool::new(false)),
+            _subscriptions: Vec::new(),
+            _tasks: Vec::new(),
+        }
+    }
+
+    /// Forward worker messages on the UI thread until the channel or the
+    /// owning window closes. The launcher stores the task to bound its lifetime.
+    fn listen<T: 'static>(
+        events: async_channel::Receiver<T>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        handle: fn(&mut Self, T, &mut Window, &mut Context<Self>),
+    ) -> Task<()> {
+        cx.spawn_in(window, async move |this, cx| {
+            while let Ok(event) = events.recv().await {
+                if this
+                    .update_in(cx, |this, window, cx| handle(this, event, window, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+    }
+
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let mut error = None;
         let (config, config_path) = match config::load_or_create() {
@@ -213,9 +373,6 @@ impl Launcher {
             cx.on_blur(&input_focus, window, |_, _, cx| cx.notify()),
         ];
         let (icons, icon_events) = Icons::new();
-        let home_display = dirs::home_dir()
-            .map(|path| path.display().to_string())
-            .unwrap_or_default();
         let (worker, worker_events) = worker::start();
         let clipboard_root = config_path.with_file_name("clipboard");
         let (clipboard_worker, clipboard_events) =
@@ -226,116 +383,49 @@ impl Launcher {
         let (shell_sender, shell_events) = async_channel::unbounded();
         let setup = Shell::start(&config, shell_sender);
         let mut tasks = vec![
-            cx.spawn_in(window, async move |this, cx| {
-                while let Ok(event) = reminder_events.recv().await {
-                    if this
-                        .update_in(cx, |this, window, cx| {
-                            this.reminder_event(event, window, cx)
-                        })
-                        .is_err()
-                    {
-                        break;
-                    }
+            Self::listen(reminder_events, window, cx, Self::reminder_event),
+            Self::listen(clipboard_events, window, cx, Self::clipboard_event),
+            Self::listen(monitor_events, window, cx, |this, snapshot, _, cx| {
+                if this.monitor_sampling && this.visible && this.query.mode == Mode::Monitor {
+                    this.receive_monitor_snapshot(snapshot);
+                    cx.notify();
                 }
             }),
-            cx.spawn_in(window, async move |this, cx| {
-                while let Ok(event) = clipboard_events.recv().await {
-                    if this
-                        .update_in(cx, |this, window, cx| {
-                            this.clipboard_event(event, window, cx)
-                        })
-                        .is_err()
-                    {
-                        break;
-                    }
+            Self::listen(icon_events, window, cx, |this, icon, window, cx| {
+                this.icons.insert(icon);
+                for image in this.icons.trim(this.visible) {
+                    cx.drop_image(image, Some(window));
                 }
-            }),
-            cx.spawn_in(window, async move |this, cx| {
-                while let Ok(snapshot) = monitor_events.recv().await {
-                    if this
-                        .update_in(cx, |this, _, cx| {
-                            if this.monitor_sampling
-                                && this.visible
-                                && this.query.mode == Mode::Monitor
-                            {
-                                this.receive_monitor_snapshot(snapshot);
-                                cx.notify();
-                            }
-                        })
-                        .is_err()
-                    {
-                        eprintln!("Monitor worker: main window closed, stopping monitor handler");
-                        break;
-                    }
+                if let Some(panel) = &this.software_panel {
+                    panel.update(cx, |_, cx| cx.notify());
                 }
-            }),
-            cx.spawn_in(window, async move |this, cx| {
-                while let Ok(icon) = icon_events.recv().await {
-                    if this
-                        .update_in(cx, |this, window, cx| {
-                            this.icons.insert(icon);
-                            for image in this.icons.trim(this.visible) {
-                                cx.drop_image(image, Some(window));
-                            }
-                            if let Some(panel) = &this.software_panel {
-                                panel.update(cx, |_, cx| cx.notify());
-                            }
-                            if let Some(panel) = &this.proxy.panel {
-                                panel.update(cx, |_, cx| cx.notify());
-                            }
-                            cx.notify();
-                        })
-                        .is_err()
-                    {
-                        eprintln!("Icon loader: main window closed, stopping icon worker");
-                        break;
-                    }
+                if let Some(panel) = &this.proxy.panel {
+                    panel.update(cx, |_, cx| cx.notify());
                 }
+                cx.notify();
             }),
-            cx.spawn_in(window, async move |this, cx| {
-                while let Ok(event) = worker_events.recv().await {
-                    if this
-                        .update_in(cx, |this, _, cx| this.worker_event(event, cx))
-                        .is_err()
-                    {
-                        eprintln!("Search worker: main window closed, stopping worker");
-                        break;
-                    }
-                }
+            Self::listen(worker_events, window, cx, |this, event, _, cx| {
+                this.worker_event(event, cx)
             }),
-            cx.spawn_in(window, async move |this, cx| {
-                while let Ok(event) = shell_events.recv().await {
-                    if this
-                        .update_in(cx, |this, window, cx| this.shell_event(event, window, cx))
-                        .is_err()
-                    {
-                        eprintln!("Shell events: main window closed, stopping shell handler");
-                        break;
-                    }
-                }
-            }),
+            Self::listen(shell_events, window, cx, Self::shell_event),
         ];
         let shell = match setup {
             Ok(setup) => {
                 if let Some(warning) = setup.warning {
                     error = Some(warning);
                 }
-                tasks.push(cx.spawn_in(window, async move |this, cx| {
-                    while let Ok(id) = setup.hotkey_events.recv().await {
-                        if this
-                            .update_in(cx, |this, window, cx| {
-                                if let Some(event) =
-                                    this.shell.as_ref().and_then(|shell| shell.event_for(id))
-                                {
-                                    this.shell_event(event, window, cx);
-                                }
-                            })
-                            .is_err()
+                tasks.push(Self::listen(
+                    setup.hotkey_events,
+                    window,
+                    cx,
+                    |this, id, window, cx| {
+                        if let Some(event) =
+                            this.shell.as_ref().and_then(|shell| shell.event_for(id))
                         {
-                            break;
+                            this.shell_event(event, window, cx);
                         }
-                    }
-                }));
+                    },
+                ));
                 Some(setup.shell)
             }
             Err(problem) => {
@@ -356,7 +446,6 @@ impl Launcher {
             .unwrap_or(true)
         });
 
-        // Create error dialog if there were startup errors
         let update_report = updates::take_report();
         if let Some(UpdateStatus::Failed(problem)) = &update_report {
             let message = format!("上次更新失败：{problem}\n\n已尝试恢复原应用。请在设置中重试。");
@@ -372,11 +461,12 @@ impl Launcher {
             let dialog = cx.new(|cx| ErrorDialog::new(message, window, cx));
             error_dialog_subscription =
                 Some(
-                    cx.subscribe_in(&dialog, window, |this, _, event, _window, cx| match event {
+                    cx.subscribe_in(&dialog, window, |this, _, event, window, cx| match event {
                         error_dialog::Event::Close => {
                             this.error_dialog = None;
                             this.error_dialog_subscription = None;
                             this.active_view = ActiveView::Launcher;
+                            this.focus_active_view(window, cx);
                             cx.notify();
                         }
                     }),
@@ -384,86 +474,25 @@ impl Launcher {
             error_dialog = Some(dialog);
         }
 
-        let active_view = if error_dialog.is_some() {
-            ActiveView::ErrorDialog
-        } else {
-            ActiveView::Launcher
-        };
-        let mut this = Self {
-            input,
-            settings: None,
-            settings_subscription: None,
-            settings_return_view: None,
-            workbench: None,
-            proxy: Default::default(),
-            active_view,
-            workbench_subscription: None,
-            software_panel: None,
-            software_inventory: Default::default(),
-            software_subscription: None,
-            error_dialog,
-            error_dialog_subscription,
-            icons,
-            home_display,
-            config,
-            config_path,
-            wallpaper_timer: None,
+        let services = Services {
             shell,
-            history,
-            clipboard_entries: Vec::new(),
-            clipboard_root,
-            clipboard_preview: Default::default(),
-            clipboard_worker,
-            clipboard_restore_pending: false,
-            clipboard_hide_after_restore: false,
-            clipboard_error: None,
-            uninstall_targets: Vec::new(),
-            uninstall_confirmation: None,
-            uninstall_busy: false,
-            uninstall_task: None,
-            uninstall_task_subscription: None,
-            power_confirmation: None,
-            power_busy: false,
-            reminder_entries: Vec::new(),
-            reminder_worker,
-            reminder_panel: None,
-            reminder_subscription: None,
-            reminder_draft: None,
-            reminder_pending: false,
-            reminder_feedback: None,
-            notification_warning: None,
-            dashboard: Default::default(),
-            monitor_snapshot: None,
-            monitor_ranked: Arc::from([]),
-            monitor_worker: Some(monitor_worker),
-            monitor_sampling: false,
-            monitor_sort: monitor::Sort::default(),
-            monitor_selected: None,
-            monitor_scroll: UniformListScrollHandle::new(),
-            monitor_actions: None,
-            dialog_focus: cx.focus_handle(),
-            catalog: Catalog::default(),
-            candidates: Vec::new(),
-            results: Vec::new(),
-            selected: 0,
-            query: Query::parse(""),
-            generation: 0,
-            catalog_generation: 0,
             worker,
-            cancelled: Arc::new(AtomicBool::new(false)),
-            scroll: UniformListScrollHandle::new(),
-            status: "正在读取应用列表…".into(),
-            visible: true,
-            activation_generation: 0,
-            searching: false,
-            choosing_scope: false,
-            file_cache_timer: None,
-            update_status: update_report.unwrap_or_default(),
-            update_release: None,
-            update_cancelled: Arc::new(AtomicBool::new(false)),
-            _subscriptions: subscriptions,
-            _tasks: tasks,
+            icons,
+            reminder_worker,
+            clipboard_worker,
+            clipboard_root,
+            monitor_worker: Some(monitor_worker),
         };
+        let mut this = Self::initial(input, config, config_path, history, services, cx);
+        if error_dialog.is_some() {
+            this.active_view = ActiveView::ErrorDialog;
+        }
+        this.error_dialog = error_dialog;
+        this.error_dialog_subscription = error_dialog_subscription;
+        this.status = "正在读取应用列表…".into();
+        this.update_status = update_report.unwrap_or_default();
+        this._subscriptions = subscriptions;
+        this._tasks = tasks;
         this.refresh_apps();
         this.start_proxy(window, cx);
         this.search(cx);
@@ -491,258 +520,34 @@ impl Launcher {
         this
     }
 
-    pub(super) fn hide_software_panel(&mut self) {
-        if self.active_view == ActiveView::SoftwareUpdates {
-            self.return_to_launcher_view();
-        }
-    }
-
-    pub(super) fn return_to_launcher_view(&mut self) {
-        self.active_view = if self.error_dialog.is_some() {
-            ActiveView::ErrorDialog
+    // Only an accepted request can supersede an in-flight scan. A full
+    // channel otherwise makes the last deliverable catalog look stale.
+    fn queue_catalog(&mut self, refresh: bool) -> bool {
+        let generation = self.catalog_generation.wrapping_add(1);
+        let command = if refresh {
+            worker::Command::Refresh { generation }
         } else {
-            ActiveView::Launcher
+            worker::Command::Apps { generation }
         };
+        if self.worker.try_send(command).is_err() {
+            return false;
+        }
+        self.catalog_generation = generation;
+        true
     }
 
-    fn observe_activation(window: &mut Window, cx: &mut Context<Self>) -> Subscription {
-        cx.observe_window_activation(window, |this, window, cx| {
-            // active 是本次通知到来时读取的窗口激活状态快照，不是 Launcher 字段。
-            // is_window_active() 是读取函数，不负责设置激活状态；show() 中的平台调用
-            // 会向系统请求显示/激活，GPUI 再通过窗口事件更新它所记录的状态。
-            // 窗口激活与输入框焦点也是两层状态：窗口激活后，还需要 input.focus()。
-            let active = window.is_window_active();
-            // shell_ready 表示系统外壳是否已建立，是允许自动隐藏的一个前提。
-            // 它不是“现在一定应该隐藏”：设置页、确认框等状态还会阻止自动隐藏。
-            let shell_ready = this.shell.is_some();
-            this.handle_activation_change(active, shell_ready, window, cx);
-        })
-    }
-
-    fn track_task(&mut self, task: Task<()>) {
-        // Retain cancellation on window close, but release completed operations
-        // before tracking another. Repeated show/hide must not grow this forever.
-        self._tasks.retain(|task| !task.is_ready());
-        self._tasks.push(task);
-    }
-
-    fn handle_activation_change(
-        &mut self,
-        active: bool,
-        shell_ready: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.active_view == ActiveView::Workbench {
-            if active
-                && self.visible
-                && let Some(panel) = &self.workbench
-            {
-                panel.update(cx, |panel, cx| panel.focus(window, cx));
-            }
-            return;
-        }
-        if self.active_view == ActiveView::SoftwareUpdates
-            && let Some(panel) = &self.software_panel
-        {
-            if active && self.visible {
-                panel.update(cx, |panel, cx| panel.focus(window, cx));
-            }
-            return;
-        }
-        if self.active_view == ActiveView::UninstallTask
-            && let Some(task) = &self.uninstall_task
-        {
-            // 内嵌卸载任务面板单独管理焦点，不走下面普通搜索界面的失活隐藏流程。
-            if active && self.visible {
-                task.update(cx, |task, cx| task.focus(window, cx));
-            }
-            return;
-        }
-        // 这里组合两个不同来源的状态：active 描述窗口当前是否激活，visible 描述
-        // Starter 是否处于展开状态。激活且展开、也没有其他面板占用交互时，
-        // 才把键盘焦点交回搜索框，避免抢走设置页、确认框或提醒面板的输入。
-        if active
-            && self.visible
-            && self.active_view == ActiveView::Launcher
-            && self.monitor_actions.is_none()
-            && !self.power_busy
-        {
-            // 进入这个分支说明普通搜索界面重新激活，使之前安排的隐藏请求过期。
-            self.activation_generation = self.activation_generation.wrapping_add(1);
-            self.input.update(cx, |input, cx| input.focus(window, cx));
-        } else if self.should_hide_on_activation_loss(active, shell_ready) {
-            // 第一次检查只决定“是否安排延迟复核”，并不立即隐藏。
-            // 例：失活 → 安排任务 A → 用户再次呼出 → show() 递增代号，
-            // A 醒来时发现代号已变，就不能把刚呼出的窗口隐藏。
-            self.activation_generation = self.activation_generation.wrapping_add(1);
-            let generation = self.activation_generation;
-            self.track_task(cx.spawn_in(window, async move |this, cx| {
-                cx.background_executor().timer(ACTIVATION_LOSS_GRACE).await;
-                let _ = this.update_in(cx, |this, window, cx| {
-                    // 等待期间用户可能重新呼出窗口、打开设置或恢复窗口激活。
-                    // 所以必须同时检查：任务代号仍有效，以及现在仍满足隐藏条件。
-                    // active 要重新读取，不能沿用 150 ms 前的快照；面板状态也从 this
-                    // 重新读取。shell_ready 则仍是安排任务时捕获的 shell 是否存在。
-                    // 即使代号没变，只要窗口已重新激活，下面的判断也会阻止隐藏。
-                    if this.activation_generation == generation
-                        && this
-                            .should_hide_on_activation_loss(window.is_window_active(), shell_ready)
-                    {
-                        this.hide(window, cx);
-                    }
-                });
-            }));
-        }
-        cx.notify();
-    }
-
-    fn should_hide_on_activation_loss(&self, active: bool, shell_ready: bool) -> bool {
-        // 只判断，不修改状态、不操作原生窗口。安排任务前和任务醒来后各调用一次。
-        // 自动隐藏要求：窗口未激活、Launcher 仍展开、系统外壳已建立，且没有
-        // 设置页、错误框、卸载确认、电源确认/操作、提醒面板等需要保留的交互。
-        // 内嵌卸载任务面板已在 handle_activation_change() 开头单独处理。
-        !active
-            && self.active_view == ActiveView::Launcher
-            && self.visible
-            && shell_ready
-            && !self.choosing_scope
-            && self.monitor_actions.is_none()
-            && !self.power_busy
-    }
-
-    fn check_updates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.update_status.busy() {
-            return;
-        }
-        self.set_update_status(UpdateStatus::Checking, cx);
-        let check = cx.background_executor().spawn(async { updates::check() });
-        self.track_task(cx.spawn_in(window, async move |this, cx| {
-            let status = match check.await {
-                Ok(status) => status,
-                Err(error) => UpdateStatus::Failed(format!("{error:#}")),
-            };
-            let _ = this.update_in(cx, |this, _, cx| this.set_update_status(status, cx));
-        }));
-    }
-
-    fn install_update(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.update_status.busy() {
-            return;
-        }
-        let Some((version, assets)) = self.update_release.clone() else {
-            return;
-        };
-        self.update_cancelled = Arc::new(AtomicBool::new(false));
-        let cancel = self.update_cancelled.clone();
-        let observe_cancel = cancel.clone();
-        let (sender, receiver) = async_channel::unbounded();
-        self.set_update_status(UpdateStatus::Connecting, cx);
-        let job = cx.background_executor().spawn(async move {
-            updates::prepare_and_launch(&version, &assets, &cancel, |status| {
-                let _ = sender.try_send(status);
-            })
-        });
-        self.track_task(cx.spawn_in(window, async move |this, cx| {
-            // Wait for progress normally. Poll only during phases where the
-            // UI exposes cancellation, so a stalled HTTP read stays asleep.
-            let mut can_cancel = false;
-            while !job.is_ready() {
-                if can_cancel {
-                    while let Ok(status) = receiver.try_recv() {
-                        can_cancel = status.can_cancel();
-                        if this
-                            .update_in(cx, |this, _, cx| this.set_update_status(status, cx))
-                            .is_err()
-                        {
-                            return;
-                        }
-                    }
-                    if can_cancel && observe_cancel.load(Ordering::Relaxed) {
-                        let _ = this.update_in(cx, |this, _, cx| {
-                            this.set_update_status(UpdateStatus::Cancelled, cx)
-                        });
-                        return;
-                    }
-                    if can_cancel {
-                        cx.background_executor()
-                            .timer(Duration::from_millis(50))
-                            .await;
-                    }
-                } else {
-                    let Ok(status) = receiver.recv().await else {
-                        break;
-                    };
-                    can_cancel = status.can_cancel();
-                    if this
-                        .update_in(cx, |this, _, cx| this.set_update_status(status, cx))
-                        .is_err()
-                    {
-                        return;
-                    }
-                }
-            }
-            while let Ok(status) = receiver.try_recv() {
-                if this
-                    .update_in(cx, |this, _, cx| this.set_update_status(status, cx))
-                    .is_err()
-                {
-                    return;
-                }
-            }
-            let result = job.await;
-            let _ = this.update_in(cx, |this, _, cx| match result {
-                Ok(()) => cx.quit(),
-                Err(error) => {
-                    let status = if this.update_cancelled.load(Ordering::Relaxed) {
-                        UpdateStatus::Cancelled
-                    } else {
-                        UpdateStatus::Failed(format!("{error:#}"))
-                    };
-                    this.set_update_status(status, cx);
-                }
-            });
-        }));
-    }
-
-    fn set_update_status(&mut self, status: UpdateStatus, cx: &mut Context<Self>) {
-        match &status {
-            UpdateStatus::Available {
-                version, assets, ..
-            } => self.update_release = Some((version.clone(), assets.clone())),
-            UpdateStatus::UpToDate | UpdateStatus::Checking => self.update_release = None,
-            _ => {}
-        }
-        if let Some(settings) = &self.settings {
-            settings.update(cx, |settings, cx| {
-                settings.can_install = self.update_release.is_some();
-                settings.update_status = status.clone();
-                cx.notify();
-            });
-        }
-        self.update_status = status;
-        cx.notify();
-    }
-
-    /// Re-scan applications without disturbing the cached file index. Cheap
-    /// enough to run every time the window is shown, so apps installed while
-    /// the launcher was running become searchable without a restart. The
-    /// resulting `Event::Apps` re-ranks the list through `search`.
     fn refresh_apps(&mut self) {
-        self.catalog_generation += 1;
-        let _ = self.worker.try_send(worker::Command::Apps {
-            generation: self.catalog_generation,
-        });
+        self.queue_catalog(false);
     }
 
-    /// Explicit user-requested refresh: applications *and* the file index.
     fn refresh_all(&mut self, cx: &mut Context<Self>) {
-        self.catalog_generation += 1;
-        self.status = "正在刷新应用与文件列表…".into();
-        let _ = self.worker.try_send(worker::Command::Refresh {
-            generation: self.catalog_generation,
-        });
-        self.search(cx);
+        if self.queue_catalog(true) {
+            self.status = "正在刷新应用与文件列表…".into();
+            self.search(cx);
+        } else {
+            self.status = "刷新暂时繁忙，请稍后重试".into();
+            cx.notify();
+        }
     }
 
     fn worker_event(&mut self, event: worker::Event, cx: &mut Context<Self>) {
@@ -792,452 +597,17 @@ impl Launcher {
         }
     }
 
-    fn clipboard_results(&mut self) {
-        self.results = clipboard::search(&self.clipboard_entries, &self.query.text);
-        self.status = self.clipboard_error.clone().unwrap_or_else(|| {
-            format!(
-                "{} 条历史 · {} · 图片、文件、链接、文本",
-                self.clipboard_entries.len(),
-                if self.config.clipboard_history {
-                    "正在记录"
-                } else {
-                    "记录已暂停"
-                }
-            )
-        });
-    }
-
-    fn clipboard_event(
-        &mut self,
-        event: clipboard::Event,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        match event {
-            clipboard::Event::Snapshot(entries) => {
-                let selected = self.results.get(self.selected).map(|c| c.id.clone());
-                self.clipboard_entries = entries;
-                self.clipboard_error = None;
-                if self.query.mode == Mode::Clipboard {
-                    self.clipboard_results();
-                    let retained =
-                        selected.and_then(|id| self.results.iter().position(|c| c.id == id));
-                    if retained.is_none() && self.active_view == ActiveView::ClipboardPreview {
-                        self.close_preview(window, cx);
-                    }
-                    self.selected = retained
-                        .unwrap_or_else(|| self.selected.min(self.results.len().saturating_sub(1)));
-                    self.scroll
-                        .scroll_to_item(self.selected, ScrollStrategy::Nearest);
-                }
-            }
-            clipboard::Event::Restored => {
-                self.clipboard_restore_pending = false;
-                self.status = "已复制，可粘贴到其他应用".into();
-                if self.clipboard_hide_after_restore {
-                    self.hide(window, cx);
-                }
-            }
-            clipboard::Event::Cleared => {
-                if let Some(settings) = &self.settings {
-                    settings.update(cx, |settings, cx| {
-                        settings.clipboard_message = Some("剪贴板历史已清空".into());
-                        cx.notify();
-                    });
-                }
-            }
-            clipboard::Event::Failed(error) => {
-                self.clipboard_restore_pending = false;
-                self.clipboard_error = Some(error.clone());
-                if self.query.mode == Mode::Clipboard {
-                    self.status = error.clone();
-                }
-                if let Some(settings) = &self.settings {
-                    settings.update(cx, |settings, cx| {
-                        settings.error = Some(error);
-                        cx.notify();
-                    });
-                }
-            }
-        }
-        cx.notify();
-    }
-
-    fn restore_clipboard(&mut self, hide: bool, cx: &mut Context<Self>) {
-        if self.clipboard_restore_pending {
-            return;
-        }
-        if let Some(candidate) = self.results.get(self.selected) {
-            if self
-                .clipboard_worker
-                .try_send(clipboard::Command::Restore(candidate.id.clone()))
-                .is_ok()
-            {
-                self.clipboard_restore_pending = true;
-                self.clipboard_hide_after_restore = hide;
-                self.status = "正在恢复剪贴板…".into();
-            } else {
-                self.status = "剪贴板历史未运行，请重启后重试".into();
-            }
-            cx.notify();
-        }
-    }
-
-    fn has_uninstall_task(&self) -> bool {
-        self.uninstall_task.is_some()
-    }
-
-    fn close_uninstall_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.uninstall_task = None;
-        self.uninstall_task_subscription = None;
-        self.return_to_launcher_view();
-        self.input.update(cx, |input, cx| input.focus(window, cx));
-        cx.notify();
-    }
-
-    fn start_mole_uninstall(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.uninstall_busy || self.has_uninstall_task() {
-            return;
-        }
-        let Some(target) = self.uninstall_confirmation.take() else {
-            return;
-        };
-        let native_target = target.clone();
-        let panel =
-            cx.new(|cx| uninstall_task::TaskPanel::new(target, self.config.theme, window, cx));
-        self.uninstall_task_subscription = Some(cx.subscribe_in(
-            &panel,
-            window,
-            move |this, _, event, window, cx| match event {
-                uninstall_task::Event::Hide => this.hide(window, cx),
-                uninstall_task::Event::Close => this.close_uninstall_task(window, cx),
-                uninstall_task::Event::Finished => {
-                    this.refresh_apps();
-                    this.search(cx);
-                }
-                uninstall_task::Event::Trash => {
-                    this.close_uninstall_task(window, cx);
-                    this.uninstall_confirmation = Some(native_target.clone());
-                    this.active_view = ActiveView::UninstallConfirmation;
-                    this.confirm_uninstall(window, cx);
-                }
-            },
-        ));
-        self.uninstall_task = Some(panel);
-        self.active_view = ActiveView::UninstallTask;
-        cx.notify();
-    }
-
-    fn confirm_uninstall(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.uninstall_busy {
-            return;
-        }
-        let Some(target) = self.uninstall_confirmation.clone() else {
-            return;
-        };
-        self.uninstall_busy = true;
-        cx.notify();
-        let id = target.id.clone();
-        let job = cx
-            .background_executor()
-            .spawn(async move { target.execute() });
-        self.track_task(cx.spawn_in(window, async move |this, cx| {
-            let result = job.await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                this.uninstall_busy = false;
-                this.uninstall_confirmation = None;
-                this.return_to_launcher_view();
-                this.input.update(cx, |input, cx| input.focus(window, cx));
-                match result {
-                    Ok(message) => {
-                        this.uninstall_targets.retain(|target| target.id != id);
-                        this.catalog.apps.retain(|app| app.id != id);
-                        this.candidates.retain(|candidate| candidate.id != id);
-                        this.search(cx);
-                        this.status = message;
-                    }
-                    Err(error) => this.status = format!("卸载失败：{error:#}"),
-                }
-                cx.notify();
-            });
-        }));
-    }
-
-    fn uninstall_dialog(&self, cx: &Context<Self>) -> AnyElement {
-        let Some(target) = &self.uninstall_confirmation else {
-            return div().into_any_element();
-        };
-        let theme = cx.theme();
-        div()
-            .size_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(theme.background)
-            .track_focus(&self.dialog_focus)
-            .capture_key_down(cx.listener(Self::key_down))
-            .child(
-                div()
-                    .w(px(520.))
-                    .max_w_full()
-                    .p_6()
-                    .flex()
-                    .flex_col()
-                    .gap_4()
-                    .child(
-                        div()
-                            .text_size(px(18.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(format!("卸载 {}", target.name)),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(13.))
-                            .line_height(relative(1.6))
-                        .child("使用 Mole 查看并清理关联文件，确认和执行过程会显示在 Starter 内。仅移到废纸篓会保留配置和个人数据。"),
-                    )
-                    .when(self.uninstall_busy, |body| body.child("正在处理…"))
-                    .when(!self.uninstall_busy, |body| {
-                        body.child(
-                            div()
-                                .flex()
-                                .justify_end()
-                                .gap_3()
-                                .child(
-                                    Button::new("cancel-uninstall")
-                                        .label("取消 · Esc")
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.uninstall_confirmation = None;
-                                            this.return_to_launcher_view();
-                                            this.input
-                                                .update(cx, |input, cx| input.focus(window, cx));
-                                            cx.notify();
-                                        })),
-                                )
-                                .child(
-                                    Button::new("confirm-uninstall")
-                                        .label("确认移到废纸篓")
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.confirm_uninstall(window, cx)
-                                        })),
-                                )
-                                .child(Button::new("mole-uninstall").label("卸载并清理关联文件").primary()
-                                    .on_click(cx.listener(|this, _, window, cx| this.start_mole_uninstall(window, cx)))),
-                        )
-                    }),
-            )
-            .into_any_element()
-    }
-
-    fn shell_event(&mut self, event: ShellEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if self.active_view == ActiveView::Proxy
-            && matches!(
-                event,
-                ShellEvent::OpenSettings | ShellEvent::OpenSystem | ShellEvent::OpenReminders
-            )
-        {
-            self.close_proxy(window, cx);
-        }
-        match event {
-            ShellEvent::Toggle => {
-                if self.visible && window.is_window_active() {
-                    self.hide(window, cx);
-                } else {
-                    self.show(window, cx);
-                }
-            }
-            ShellEvent::Applications(applications) => {
-                self.hide(window, cx);
-                let job = cx
-                    .background_executor()
-                    .spawn(async move { opening::launch_all(&applications) });
-                self.track_task(cx.spawn_in(window, async move |this, cx| {
-                    if let Err(problem) = job.await {
-                        let _ = this.update_in(cx, |this, window, cx| {
-                            this.status = format!("应用打开失败：{problem:#}");
-                            this.show(window, cx);
-                        });
-                    }
-                }));
-            }
-            ShellEvent::OpenSettings => self.open_settings(window, cx),
-            ShellEvent::Proxy(action) => self.proxy_action(action, false, window, cx),
-            ShellEvent::NextWallpaper => {
-                self.step_wallpaper(
-                    starter::wallpaper::Step::Next,
-                    wallpapers::Trigger::Tray,
-                    window,
-                    cx,
-                );
-            }
-            ShellEvent::OpenConfig => {
-                if let Err(problem) = platform::open_target(&self.config_path) {
-                    self.status = format!("配置文件打开失败：{problem:#}");
-                }
-            }
-            ShellEvent::Reload => {
-                let result = config::read(&self.config_path).and_then(|config| {
-                    self.apply_config(&config, false)?;
-                    Ok(config)
-                });
-                match result {
-                    Ok(config) => {
-                        appearance::apply(config.theme, &config, window, cx);
-                        self.config = config;
-                        self.schedule_wallpaper(window, cx);
-                        if let Some(task) = &self.uninstall_task {
-                            task.update(cx, |task, cx| task.set_theme(self.config.theme, cx));
-                        }
-                        let _ = self
-                            .clipboard_worker
-                            .try_send(clipboard::Command::Enabled(self.config.clipboard_history));
-                        self.close_settings(window, cx);
-                        self.settings = None;
-                        self.settings_subscription = None;
-                        self.status = "配置已重新加载".into();
-                        self.refresh_apps();
-                        self.search(cx);
-                    }
-                    Err(problem) => {
-                        self.status = format!("重新加载失败：{problem:#}");
-                        self.show(window, cx);
-                    }
-                }
-            }
-            ShellEvent::OpenReminders => {
-                self.show(window, cx);
-                self.open_reminders("", window, cx);
-            }
-            ShellEvent::OpenSystem => {
-                {
-                    self.hide_software_panel();
-                }
-                self.show(window, cx);
-                if !self.has_uninstall_task() {
-                    self.input
-                        .update(cx, |input, cx| input.set_value("/system ", window, cx));
-                    self.search(cx);
-                }
-            }
-            ShellEvent::Refresh => self.refresh_all(cx),
-            ShellEvent::Quit => cx.quit(),
-        }
-        cx.notify();
-    }
-
-    fn show(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.active_view == ActiveView::Proxy
-            && let Some(panel) = &self.proxy.panel
-        {
-            self.visible = true;
-            platform::show(window, cx);
-            panel.update(cx, |panel, cx| panel.focus(window, cx));
-            return;
-        }
-        if self.active_view == ActiveView::Workbench {
-            self.visible = true;
-            self.activation_generation = self.activation_generation.wrapping_add(1);
-            platform::show(window, cx);
-            if let Some(panel) = &self.workbench {
-                panel.update(cx, |panel, cx| panel.focus(window, cx));
-            }
-            cx.notify();
-            return;
-        }
-        if let Some(panel) = &self.software_panel {
-            self.visible = true;
-            self.activation_generation = self.activation_generation.wrapping_add(1);
-            platform::show(window, cx);
-            panel.update(cx, |panel, cx| panel.focus(window, cx));
-            cx.notify();
-            return;
-        }
-        if self.active_view == ActiveView::UninstallTask
-            && let Some(task) = &self.uninstall_task
-        {
-            self.visible = true;
-            self.activation_generation = self.activation_generation.wrapping_add(1);
-            platform::show(window, cx);
-            task.update(cx, |task, cx| task.focus(window, cx));
-            cx.defer_in(window, |this, window, cx| {
-                if this.visible
-                    && let Some(task) = &this.uninstall_task
-                {
-                    task.update(cx, |task, cx| task.focus(window, cx));
-                }
-            });
-            cx.notify();
-            return;
-        }
-        if self.uninstall_busy || self.power_busy || self.monitor_actions.is_some() {
-            self.visible = true;
-            self.activation_generation = self.activation_generation.wrapping_add(1);
-            self.set_monitor_sampling(self.settings.is_none() && self.query.mode == Mode::Monitor);
-            platform::show(window, cx);
-            if self.monitor_actions.is_some() {
-                window.focus(&self.dialog_focus, cx);
-            }
-            return;
-        }
-        self.uninstall_confirmation = None;
-        self.power_confirmation = None;
-        self.reminder_panel = None;
-        self.reminder_subscription = None;
-        self.active_view = if self.error_dialog.is_some() {
-            ActiveView::ErrorDialog
-        } else {
-            ActiveView::Launcher
-        };
-        if self.settings.is_some() {
-            self.close_settings(window, cx);
-        }
+    fn open_monitor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.hide_software_panel();
         self.visible = true;
         self.activation_generation = self.activation_generation.wrapping_add(1);
         platform::show(window, cx);
         self.input.update(cx, |input, cx| {
-            input.set_value("", window, cx);
+            input.set_value("/monitor ", window, cx);
             input.focus(window, cx);
         });
-        self.refresh_apps();
         self.search(cx);
-        // Native activation may complete after show() returns. Also restore
-        // focus once the current UI update and layout have settled.
-        cx.defer_in(window, |this, window, cx| {
-            if this.visible
-                && this.active_view == ActiveView::Launcher
-                && !this.power_busy
-                && this.monitor_actions.is_none()
-                && !this.has_uninstall_task()
-            {
-                this.input.update(cx, |input, cx| input.focus(window, cx));
-                cx.notify();
-            }
-        });
-    }
-
-    fn hide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // 与 shell_ready 来自同一前提，在真正隐藏的入口再保护一次。
-        if self.shell.is_none() {
-            return;
-        }
-        self.visible = false;
-        if self.active_view == ActiveView::Proxy {
-            self.close_proxy(window, cx);
-        }
-        if self.settings.is_some() {
-            self.close_settings(window, cx);
-        }
-        if self.active_view == ActiveView::ClipboardPreview {
-            self.return_to_launcher_view();
-        }
-        self.release_preview(window, cx);
-        for image in self.icons.trim(false) {
-            cx.drop_image(image, Some(window));
-        }
-        self.set_monitor_sampling(false);
-        self.activation_generation = self.activation_generation.wrapping_add(1);
-        self.cancelled.store(true, Ordering::Relaxed);
-        platform::hide(window, cx);
+        self.sync_window_size(window, cx);
     }
 
     fn open_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1319,7 +689,12 @@ impl Launcher {
                     let tail = system_commands::parse(&self.query.text)
                         .filter(|(action, _)| *action == BuiltinAction::Proxy)
                         .map_or("", |(_, tail)| tail);
-                    self.proxy_action(platform::ProxyAction::parse(tail), true, window, cx);
+                    let proxy_action = platform::ProxyAction::parse(tail);
+                    let inline_toggle = matches!(
+                        proxy_action,
+                        platform::ProxyAction::Run(_) | platform::ProxyAction::Mode(_)
+                    );
+                    self.proxy_action(proxy_action, !inline_toggle, window, cx);
                 }
                 BuiltinAction::SoftwareUpdates => self.open_software_updates(window, cx),
                 BuiltinAction::SoftwareUpdatesAll => self.open_software_updates_all(window, cx),
@@ -1338,20 +713,35 @@ impl Launcher {
                 &self.config,
             )
         };
-        match opening::open(&candidate.path, app) {
-            Ok(()) => {
-                if candidate.kind == Kind::App
-                    && let Err(problem) = self.history.record(&candidate.id)
-                {
-                    self.status = format!("记录保存失败：{problem:#}");
-                }
-                self.hide(window, cx);
-            }
-            Err(problem) => {
-                self.status = format!("打开失败：{problem:#}");
-                cx.notify();
-            }
+        let result = opening::open(&candidate.path, app);
+        self.finish_open(&candidate, result, window, cx);
+    }
+
+    fn finish_open(
+        &mut self,
+        candidate: &Candidate,
+        result: anyhow::Result<()>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Err(problem) = result {
+            self.status = format!("打开失败：{problem:#}");
+            cx.notify();
+            return;
         }
+        if candidate.kind == Kind::App
+            && self.query.mode == Mode::Apps
+            && let Err(problem) = self.history.record_selection(
+                &candidate.id,
+                &self.query.text,
+                std::iter::once(&candidate.title)
+                    .chain(&candidate.aliases)
+                    .map(String::as_str),
+            )
+        {
+            self.status = format!("记录保存失败：{problem:#}");
+        }
+        self.hide(window, cx);
     }
 
     fn reveal_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1422,101 +812,21 @@ impl Launcher {
 
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let modifiers = event.keystroke.modifiers;
-        if event.keystroke.key == "q"
-            && modifiers.platform
-            && !modifiers.control
-            && !modifiers.alt
-            && !modifiers.shift
-        {
+        // Layer 1: Global window actions always take precedence.
+        if let Some(action) = window_action(&event.keystroke.key, modifiers, self.shell.is_some()) {
             cx.stop_propagation();
-            cx.quit();
-            return;
-        }
-        let close_modifier = modifiers.platform;
-        // Window dismissal also works inside settings and during text composition.
-        if event.keystroke.key == "w" && close_modifier && !modifiers.alt && !modifiers.shift {
-            if self.shell.is_some() {
-                self.hide(window, cx);
-            } else {
-                window.remove_window();
-            }
-            cx.stop_propagation();
-            return;
-        }
-        if self.active_view == ActiveView::SoftwareUpdates {
-            if (modifiers.platform || modifiers.control) && event.keystroke.key == "," {
-                self.open_settings(window, cx);
-                cx.stop_propagation();
+            match action {
+                WindowAction::Quit => cx.quit(),
+                WindowAction::Hide => self.hide(window, cx),
+                WindowAction::Close => window.remove_window(),
             }
             return;
         }
-        if self.active_view == ActiveView::UninstallTask
-            && let Some(task) = &self.uninstall_task
-        {
-            if event.keystroke.key == "escape" && task.read(cx).can_close() {
-                self.close_uninstall_task(window, cx);
-                cx.stop_propagation();
-            }
+        // Layer 2: Active full-screen panel or modal overlay delegation.
+        if self.delegate_overlay_key_down(event, window, cx) {
             return;
         }
-        if matches!(
-            self.active_view,
-            ActiveView::Settings
-                | ActiveView::Proxy
-                | ActiveView::Reminder
-                | ActiveView::Workbench
-                | ActiveView::ErrorDialog
-        ) {
-            return;
-        }
-        if self.active_view == ActiveView::ClipboardPreview {
-            self.preview_key(event, window, cx);
-            return;
-        }
-        if self.monitor_actions.is_some() {
-            self.monitor_action_key_down(event, window, cx);
-            return;
-        }
-        if self.active_view == ActiveView::PowerConfirmation
-            && let Some(power) = self.power_confirmation
-        {
-            if event.keystroke.key == "escape" && !self.power_busy {
-                self.power_confirmation = None;
-                self.return_to_launcher_view();
-                self.input.update(cx, |input, cx| input.focus(window, cx));
-                cx.notify();
-            } else if event.keystroke.key == "enter"
-                && (modifiers.platform || modifiers.control)
-                && !self.power_busy
-                && !event.is_held
-            {
-                self.execute_power(power, window, cx);
-            }
-            if event.keystroke.key != "tab" {
-                cx.stop_propagation();
-            }
-            return;
-        }
-        if self.power_busy {
-            cx.stop_propagation();
-            return;
-        }
-        if self.active_view == ActiveView::UninstallConfirmation
-            && self.uninstall_confirmation.is_some()
-        {
-            if event.keystroke.key == "escape" && !self.uninstall_busy {
-                self.uninstall_confirmation = None;
-                self.return_to_launcher_view();
-                self.input.update(cx, |input, cx| input.focus(window, cx));
-                cx.notify();
-            }
-            // Enter cannot trigger a destructive operation from the search input.
-            if event.keystroke.key != "tab" {
-                cx.stop_propagation();
-            }
-            return;
-        }
-        // Let the native input method handle candidate selection and composition.
+        // Layer 3: Launcher search bar and list navigation (respecting IME composition).
         let composing = self.input.update(cx, |input, cx| {
             input.marked_text_range(window, cx).is_some()
         });
@@ -1583,601 +893,93 @@ impl Launcher {
         }
     }
 
-    fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        {
-            self.hide_software_panel();
-        }
-        if self.has_uninstall_task() {
-            self.show(window, cx);
-            return;
-        }
-        self.visible = true;
-        self.set_monitor_sampling(false);
-        self.activation_generation = self.activation_generation.wrapping_add(1);
-        platform::show(window, cx);
-        if self.settings.is_some() {
-            self.active_view = ActiveView::Settings;
-            return;
-        }
-        self.settings_return_view = Some(self.active_view);
-        self.active_view = ActiveView::Settings;
-        let settings = cx.new(|cx| {
-            Settings::new(
-                &self.config,
-                self.catalog.apps.clone(),
-                self.config_path.with_file_name("wallpapers"),
-                window,
-                cx,
-            )
-        });
-        settings.update(cx, |settings, cx| {
-            if self.settings_return_view == Some(ActiveView::Launcher)
-                && matches!(self.query.mode, Mode::Files | Mode::Content)
-            {
-                settings.show_search(window, cx);
-            }
-            settings.can_install = self.update_release.is_some();
-            settings.update_status = self.update_status.clone()
-        });
-        self.settings_subscription = Some(cx.subscribe_in(
-            &settings,
-            window,
-            |this, _, event, window, cx| {
-                match event {
-                    settings::Event::Close => this.close_settings(window, cx),
-                    settings::Event::SetWallpaper(path) => this.apply_wallpaper(
-                        Ok(path.clone()),
-                        wallpapers::Trigger::Picker,
-                        window,
-                        cx,
-                    ),
-                    settings::Event::OpenConfig => {
-                        this.shell_event(ShellEvent::OpenConfig, window, cx)
-                    }
-                    settings::Event::OpenProxy => {
-                        this.proxy_action(platform::ProxyAction::Open, true, window, cx);
-                    }
-                    settings::Event::CheckUpdates => this.check_updates(window, cx),
-                    settings::Event::InstallUpdate => this.install_update(window, cx),
-                    settings::Event::CancelUpdate => {
-                        this.update_cancelled.store(true, Ordering::Relaxed);
-                    }
-                    settings::Event::ClearClipboard => {
-                        if this
-                            .clipboard_worker
-                            .try_send(clipboard::Command::Clear)
-                            .is_err()
-                            && let Some(settings) = &this.settings
-                        {
-                            settings.update(cx, |settings, cx| {
-                                settings.error = Some("剪贴板历史未运行，请重启后重试".into());
-                                cx.notify();
-                            });
-                        }
-                    }
-                    settings::Event::Preview(theme) => {
-                        appearance::apply(*theme, &this.config, window, cx)
-                    }
-                    settings::Event::Save(config) => {
-                        this.save_settings(config.as_ref().clone(), window, cx)
-                    }
-                }
-            },
-        ));
-        self.settings = Some(settings);
-        cx.notify();
-    }
-
-    fn open_monitor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.hide_software_panel();
-        self.visible = true;
-        self.activation_generation = self.activation_generation.wrapping_add(1);
-        platform::show(window, cx);
-        self.input.update(cx, |input, cx| {
-            input.set_value("/monitor ", window, cx);
-            input.focus(window, cx);
-        });
-        self.search(cx);
-    }
-
-    fn open_software_updates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.has_uninstall_task() || self.uninstall_busy || self.power_busy {
-            return;
-        }
-        if let Some(panel) = &self.software_panel {
-            self.active_view = ActiveView::SoftwareUpdates;
-            self.visible = true;
-            self.activation_generation = self.activation_generation.wrapping_add(1);
-            platform::show(window, cx);
-            panel.update(cx, |panel, cx| panel.focus(window, cx));
-            cx.notify();
-            return;
-        }
-        self.set_monitor_sampling(false);
-        self.activation_generation = self.activation_generation.wrapping_add(1);
-        let panel = cx.new(|cx| {
-            software_panel::SoftwarePanel::new(
-                self.config.theme,
-                self.software_inventory.clone(),
-                self.catalog.apps.clone(),
-                self.icons.clone(),
-                window,
-                cx,
-            )
-        });
-        self.software_subscription =
-            Some(
-                cx.subscribe_in(&panel, window, |this, _, event, window, cx| match event {
-                    software_panel::Event::Hide => {
-                        if this.active_view == ActiveView::SoftwareUpdates {
-                            this.return_to_launcher_view();
-                        }
-                        cx.notify();
-                    }
-                    software_panel::Event::Handoff => this.hide(window, cx),
-                    software_panel::Event::Close => {
-                        this.software_panel = None;
-                        if this.active_view == ActiveView::SoftwareUpdates {
-                            this.return_to_launcher_view();
-                        }
-                        this.software_subscription = None;
-                        this.refresh_apps();
-                        this.input.update(cx, |input, cx| input.focus(window, cx));
-                        cx.notify();
-                    }
-                }),
-            );
-        self.software_panel = Some(panel);
-        self.active_view = ActiveView::SoftwareUpdates;
-        cx.notify();
-    }
-
-    fn open_software_updates_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open_software_updates(window, cx);
-        if self.active_view == ActiveView::SoftwareUpdates
-            && let Some(panel) = &self.software_panel
-        {
-            panel.update(cx, |panel, cx| panel.request_all(window, cx));
-        }
-    }
-
-    fn close_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.settings = None;
-        self.settings_subscription = None;
-        self.active_view = self.settings_return_view.take().unwrap_or_else(|| {
-            if self.error_dialog.is_some() {
-                ActiveView::ErrorDialog
-            } else {
-                ActiveView::Launcher
-            }
-        });
-        self.set_monitor_sampling(self.visible && self.query.mode == Mode::Monitor);
-        appearance::apply(self.config.theme, &self.config, window, cx);
-        if self.monitor_actions.is_some() {
-            window.focus(&self.dialog_focus, cx);
-        } else {
-            self.input.update(cx, |input, cx| input.focus(window, cx));
-        }
-        cx.notify();
-    }
-
-    fn save_settings(&mut self, config: Config, window: &mut Window, cx: &mut Context<Self>) {
-        let result = self.apply_config(&config, true);
-        match result {
-            Ok(()) => {
-                let enable_updates = config.auto_check_updates && !self.config.auto_check_updates;
-                let wallpaper_changed = self.config.wallpaper != config.wallpaper;
-                self.config = config;
-                if wallpaper_changed {
-                    self.schedule_wallpaper(window, cx);
-                }
-                let _ = self
-                    .clipboard_worker
-                    .try_send(clipboard::Command::Enabled(self.config.clipboard_history));
-                self.close_settings(window, cx);
-                self.refresh_apps();
-                self.search(cx);
-                self.status = "设置已保存".into();
-                if enable_updates {
-                    self.check_updates(window, cx);
-                }
-            }
-            Err(error) => {
-                if let Some(settings) = &self.settings {
-                    settings.update(cx, |settings, cx| {
-                        settings.error = Some(format!("保存失败：{error:#}"));
-                        cx.notify();
-                    });
-                }
-            }
-        }
-    }
-
-    fn apply_config(&mut self, config: &Config, persist: bool) -> anyhow::Result<()> {
-        if let Some(shell) = &mut self.shell {
-            shell.rebind(config)?;
-        }
-        let result =
-            starter::startup::apply(config.launch_at_login, self.config.launch_at_login, || {
-                if persist {
-                    config::save(&self.config_path, config)
-                } else {
-                    Ok(())
-                }
-            });
-        if let Err(error) = result {
-            if let Some(shell) = &mut self.shell {
-                shell.rebind(&self.config).map_err(|rollback| {
-                    anyhow::anyhow!("{error:#}；快捷键恢复失败：{rollback:#}")
-                })?;
-            }
-            return Err(error);
-        }
-        Ok(())
-    }
-
-    pub fn start_background(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.active_view != ActiveView::ErrorDialog {
-            self.hide(window, cx);
-        } else {
-            platform::show(window, cx);
-        }
-    }
-
-    fn toggle_favorite(&mut self, id: &str, cx: &mut Context<Self>) {
-        let selected_id = self
-            .results
-            .get(self.selected)
-            .map(|candidate| candidate.id.clone());
-        let mut config = self.config.clone();
-        if !config.favorites.remove(id) {
-            config.favorites.insert(id.to_string());
-        }
-        match config::save(&self.config_path, &config) {
-            Ok(()) => {
-                self.config = config;
-                self.results = search::rank_apps(
-                    &self.candidates,
-                    &self.query.text,
-                    &self.history.entries,
-                    &self.config.favorites,
-                );
-                self.selected = selected_id
-                    .and_then(|id| self.results.iter().position(|candidate| candidate.id == id))
-                    .unwrap_or(0);
-                self.scroll
-                    .scroll_to_item(self.selected, ScrollStrategy::Nearest);
-            }
-            Err(error) => self.status = format!("收藏保存失败：{error:#}"),
-        }
-        cx.notify();
-    }
-
-    fn recent(&mut self, cx: &Context<Self>) -> AnyElement {
-        let theme = cx.theme();
-        let recent = search::recent_apps(&self.candidates, &self.history.entries, 5);
-        let mut cards = div().w_full().flex().gap_2();
-        for candidate in recent.iter() {
-            let image = self.icons.get(&candidate.path);
-            let path = candidate.path.clone();
-            let id = candidate.id.clone();
-            let icon = match image {
-                Some(image) => img(image).size(px(28.)).into_any_element(),
-                None => Icon::new(IconName::AppWindow)
-                    .with_size(px(28.))
-                    .into_any_element(),
-            };
-            cards = cards.child(
-                div()
-                    .id(SharedString::from(format!("recent-{id}")))
-                    .flex_1()
-                    .min_w_0()
-                    .h(px(68.))
-                    .p_2()
-                    .rounded_md()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .gap_2()
-                    .cursor_pointer()
-                    .hover(|style| style.bg(theme.accent))
-                    .child(icon)
-                    .child(
-                        div()
-                            .w_full()
-                            .text_center()
-                            .text_size(px(10.))
-                            .text_ellipsis()
-                            .child(candidate.title.clone()),
-                    )
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |this, _, window, cx| {
-                            this.launch_app(&path, &id, window, cx);
-                        }),
-                    ),
-            );
-        }
-        // Recent visits have their own order, independent of the main ranked list.
-        div()
-            .mx_3()
-            .mb_2()
-            .px_3()
-            .py_2()
-            .border_b_1()
-            .border_color(theme.border)
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .text_size(px(12.))
-                    .text_color(theme.muted_foreground)
-                    .child(Icon::new(IconName::Clock).with_size(px(13.)))
-                    .child("最近使用"),
-            )
-            .when(recent.is_empty(), |this| {
-                this.child(
-                    div()
-                        .pb_1()
-                        .text_size(px(11.))
-                        .text_color(theme.muted_foreground)
-                        .child("打开过的应用会出现在这里"),
-                )
-            })
-            .when(!recent.is_empty(), |this| this.child(cards))
-            .into_any_element()
-    }
-
-    fn launch_app(
+    fn delegate_overlay_key_down(
         &mut self,
-        path: &std::path::Path,
-        id: &str,
+        event: &KeyDownEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
-        match platform::open_target(path) {
-            Ok(()) => {
-                if let Err(error) = self.history.record(id) {
-                    self.status = format!("使用记录保存失败：{error:#}");
+    ) -> bool {
+        let modifiers = event.keystroke.modifiers;
+        match self.active_view {
+            ActiveView::SoftwareUpdates => {
+                if (modifiers.platform || modifiers.control) && event.keystroke.key == "," {
+                    self.open_settings(window, cx);
+                    cx.stop_propagation();
                 }
-                self.hide(window, cx);
+                return true;
             }
-            Err(error) => {
-                self.status = format!("打开失败：{error:#}");
-                cx.notify();
+            ActiveView::UninstallTask => {
+                if let Some(task) = &self.uninstall_task
+                    && event.keystroke.key == "escape"
+                    && task.read(cx).can_close()
+                {
+                    self.close_uninstall_task(window, cx);
+                    cx.stop_propagation();
+                }
+                return true;
             }
+            ActiveView::Settings
+            | ActiveView::Proxy
+            | ActiveView::Reminder
+            | ActiveView::Workbench
+            | ActiveView::ErrorDialog => return true,
+            ActiveView::ClipboardPreview => {
+                self.preview_key(event, window, cx);
+                return true;
+            }
+            ActiveView::PowerConfirmation => {
+                if let Some(power) = self.power_confirmation {
+                    if event.keystroke.key == "escape" && !self.power_busy {
+                        self.power_confirmation = None;
+                        self.return_to_launcher_view();
+                        self.focus_active_view(window, cx);
+                        cx.notify();
+                    } else if event.keystroke.key == "enter"
+                        && (modifiers.platform || modifiers.control)
+                        && !self.power_busy
+                        && !event.is_held
+                    {
+                        self.execute_power(power, window, cx);
+                    }
+                    if event.keystroke.key != "tab" {
+                        cx.stop_propagation();
+                    }
+                    return true;
+                }
+            }
+            ActiveView::UninstallConfirmation => {
+                if self.uninstall_confirmation.is_some() {
+                    if event.keystroke.key == "escape" && !self.uninstall_busy {
+                        self.uninstall_confirmation = None;
+                        self.return_to_launcher_view();
+                        self.focus_active_view(window, cx);
+                        cx.notify();
+                    }
+                    // Enter cannot trigger a destructive operation from the search input.
+                    if event.keystroke.key != "tab" {
+                        cx.stop_propagation();
+                    }
+                    return true;
+                }
+            }
+            ActiveView::Launcher => {}
         }
+        if self.monitor_actions.is_some() {
+            self.monitor_action_key_down(event, window, cx);
+            return true;
+        }
+        if self.power_busy {
+            cx.stop_propagation();
+            return true;
+        }
+        false
     }
 
-    fn row(&mut self, index: usize, cx: &Context<Self>) -> AnyElement {
-        let candidate = &self.results[index];
-        let selected = index == self.selected;
-        let theme = cx.theme();
-        let app = candidate.kind == Kind::App;
-        let favorite = self.config.favorites.contains(&candidate.id);
-        let favorite_id = candidate.id.clone();
-        let symbol = match candidate.kind {
-            Kind::App => IconName::AppWindow,
-            Kind::File => IconName::File,
-            Kind::Folder => IconName::Folder,
-            Kind::Content => IconName::FileText,
-            Kind::Uninstall => IconName::AppWindow,
-            Kind::ClipboardText if self.query.mode != Mode::Clipboard => IconName::Clipboard,
-            Kind::ClipboardText => IconName::FileText,
-            Kind::ClipboardLink => IconName::Link,
-            Kind::ClipboardImage | Kind::ClipboardFiles => IconName::File,
-            Kind::SystemCommand => match system_commands::resolve(&candidate.id) {
-                Some(BuiltinAction::Saved) => IconName::BookOpen,
-                Some(BuiltinAction::Todos) => IconName::CircleCheck,
-                Some(BuiltinAction::Ports) => IconName::Link,
-                Some(BuiltinAction::Proxy) => IconName::Globe,
-                Some(BuiltinAction::SoftwareUpdates | BuiltinAction::SoftwareUpdatesAll) => {
-                    IconName::RefreshCw
-                }
-                Some(BuiltinAction::Preferences) => IconName::Settings2,
-                _ => IconName::Command,
-            },
-            Kind::SystemSetting => IconName::Settings2,
-            Kind::Reminder | Kind::ReminderDraft => IconName::Clock,
-            Kind::Monitor => IconName::Activity,
-        };
-        let clipboard = self.query.mode == Mode::Clipboard;
-        let entry = if clipboard {
-            self.clipboard_entries.iter().find(|e| e.id == candidate.id)
-        } else {
-            None
-        };
-        let thumbnail = entry.and_then(|e| e.thumbnail(&self.clipboard_root));
-        let image = if candidate.path.as_os_str().is_empty() {
-            None
-        } else {
-            self.icons.get(&candidate.path)
-        };
-        let clipboard_id = candidate.id.clone();
-        let home = &self.home_display;
-        let detail = if app {
-            candidate
-                .path
-                .parent()
-                .map(|p| p.display().to_string())
-                .unwrap_or_default()
-        } else {
-            candidate.detail.clone()
-        };
-        let detail = if !home.is_empty() && detail.starts_with(home.as_str()) {
-            detail.replacen(home.as_str(), "~", 1)
-        } else {
-            detail
-        };
-        let icon = div()
-            .size(px(36.))
-            .flex_shrink_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_color(if selected {
-                theme.primary
-            } else {
-                theme.muted_foreground
-            });
-        let icon = if let Some(path) = thumbnail {
-            icon.child(img(path).size(px(36.)).object_fit(ObjectFit::Contain))
-        } else {
-            match image {
-                Some(image) => icon.child(img(image).size(px(36.))),
-                None => icon.child(Icon::new(symbol).with_size(px(24.))),
-            }
-        };
+    fn render_panel(&self, child: impl IntoElement, cx: &Context<Self>) -> AnyElement {
         div()
-            .w_full()
-            .h(px(58.))
-            .py(px(1.))
-            .px_3()
-            .child(
-                div()
-                    .id(("result", index))
-                    .test_support()
-                    .w_full()
-                    .h_full()
-                    .px_3()
-                    .rounded_lg()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .bg(if selected {
-                        theme.accent
-                    } else {
-                        theme.background
-                    })
-                    .when(!selected, |row| {
-                        row.hover(|style| style.bg(theme.list_hover))
-                    })
-                    .child(
-                        div()
-                            .id(("open", index))
-                            .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            .flex()
-                            .items_center()
-                            .gap_3()
-                            .cursor_pointer()
-                            .child(icon)
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_1()
-                                    .child(
-                                        div()
-                                            .text_size(px(14.))
-                                            .font_weight(if selected {
-                                                FontWeight::MEDIUM
-                                            } else {
-                                                FontWeight::NORMAL
-                                            })
-                                            .text_ellipsis()
-                                            .child(candidate.title.clone()),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(12.))
-                                            .text_color(theme.muted_foreground)
-                                            .text_ellipsis_middle()
-                                            .child(detail),
-                                    ),
-                            )
-                            .when_some(
-                                system_commands::shortcut(&candidate.id),
-                                |this, shortcut| {
-                                    this.child(
-                                        div()
-                                            .id(("command-shortcut", index))
-                                            .test_support()
-                                            .flex_shrink_0()
-                                            .px_2()
-                                            .py_1()
-                                            .rounded_sm()
-                                            .bg(theme.secondary)
-                                            .text_size(px(12.))
-                                            .text_color(theme.muted_foreground)
-                                            .child(shortcut),
-                                    )
-                                },
-                            )
-                            .when(selected && !clipboard, |this| {
-                                this.child(
-                                    Icon::new(IconName::CornerDownLeft)
-                                        .with_size(px(14.))
-                                        .text_color(theme.muted_foreground),
-                                )
-                            })
-                            .on_mouse_down(
-                                MouseButton::Left,
-                                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                                    this.selected = index;
-                                    if clipboard && event.click_count < 2 {
-                                        this.input.update(cx, |input, cx| input.focus(window, cx));
-                                        cx.notify();
-                                    } else {
-                                        this.open_selected(window, cx);
-                                    }
-                                }),
-                            ),
-                    )
-                    .when(clipboard, |this| {
-                        this.child(
-                            Button::new(("remove-clipboard", index))
-                                .icon(IconName::Trash)
-                                .tooltip("删除此条历史")
-                                .text_color(theme.muted_foreground)
-                                .ghost()
-                                .small()
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    if this
-                                        .clipboard_worker
-                                        .try_send(clipboard::Command::Remove(clipboard_id.clone()))
-                                        .is_err()
-                                    {
-                                        this.status = "剪贴板历史未运行，请重启后重试".into();
-                                        cx.notify();
-                                    }
-                                })),
-                        )
-                    })
-                    .when(app, |this| {
-                        this.child(
-                            Button::new(("favorite", index))
-                                .icon(if favorite {
-                                    IconName::Star
-                                } else {
-                                    IconName::StarOff
-                                })
-                                .ghost()
-                                .small()
-                                .text_color(if favorite {
-                                    theme.primary
-                                } else {
-                                    theme.muted_foreground
-                                })
-                                .tooltip(if favorite {
-                                    "取消收藏"
-                                } else {
-                                    "收藏应用"
-                                })
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.toggle_favorite(&favorite_id, cx)
-                                })),
-                        )
-                    }),
-            )
+            .size_full()
+            .capture_key_down(cx.listener(Self::key_down))
+            .child(child)
             .into_any_element()
     }
 }
@@ -2191,52 +993,33 @@ impl Drop for Launcher {
 
 impl Render for Launcher {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_window_size(window, cx);
         self.sync_preview(window, cx);
         match self.active_view {
             ActiveView::Launcher => {}
             ActiveView::Proxy => {
                 if let Some(panel) = &self.proxy.panel {
-                    return div()
-                        .size_full()
-                        .capture_key_down(cx.listener(Self::key_down))
-                        .child(panel.clone())
-                        .into_any_element();
+                    return self.render_panel(panel.clone(), cx);
                 }
             }
             ActiveView::Settings => {
                 if let Some(settings) = &self.settings {
-                    return div()
-                        .size_full()
-                        .capture_key_down(cx.listener(Self::key_down))
-                        .child(settings.clone())
-                        .into_any_element();
+                    return self.render_panel(settings.clone(), cx);
                 }
             }
             ActiveView::Workbench => {
                 if let Some(panel) = &self.workbench {
-                    return div()
-                        .size_full()
-                        .capture_key_down(cx.listener(Self::key_down))
-                        .child(panel.clone())
-                        .into_any_element();
+                    return self.render_panel(panel.clone(), cx);
                 }
             }
             ActiveView::SoftwareUpdates => {
                 if let Some(panel) = &self.software_panel {
-                    return div()
-                        .size_full()
-                        .capture_key_down(cx.listener(Self::key_down))
-                        .child(panel.clone())
-                        .into_any_element();
+                    return self.render_panel(panel.clone(), cx);
                 }
             }
             ActiveView::UninstallTask => {
                 if let Some(task) = &self.uninstall_task {
-                    return div()
-                        .size_full()
-                        .capture_key_down(cx.listener(Self::key_down))
-                        .child(task.clone())
-                        .into_any_element();
+                    return self.render_panel(task.clone(), cx);
                 }
             }
             ActiveView::PowerConfirmation => {
@@ -2246,11 +1029,7 @@ impl Render for Launcher {
             }
             ActiveView::Reminder => {
                 if let Some(panel) = &self.reminder_panel {
-                    return div()
-                        .size_full()
-                        .capture_key_down(cx.listener(Self::key_down))
-                        .child(panel.clone())
-                        .into_any_element();
+                    return self.render_panel(panel.clone(), cx);
                 }
             }
             ActiveView::UninstallConfirmation => {
@@ -2260,11 +1039,7 @@ impl Render for Launcher {
             }
             ActiveView::ErrorDialog => {
                 if let Some(dialog) = &self.error_dialog {
-                    return div()
-                        .size_full()
-                        .capture_key_down(cx.listener(Self::key_down))
-                        .child(dialog.clone())
-                        .into_any_element();
+                    return self.render_panel(dialog.clone(), cx);
                 }
             }
             ActiveView::ClipboardPreview => {
@@ -2277,264 +1052,6 @@ impl Render for Launcher {
         if self.query.mode == Mode::Monitor {
             return self.monitor_screen(cx);
         }
-        let list = uniform_list(
-            "results",
-            self.results.len(),
-            cx.processor(|this, range: std::ops::Range<usize>, _, cx| {
-                range.map(|index| this.row(index, cx)).collect::<Vec<_>>()
-            }),
-        )
-        .track_scroll(&self.scroll)
-        .flex_1()
-        .min_h_0()
-        .w_full();
-        let empty = if self.searching {
-            "正在搜索…"
-        } else if self.query.has_scope() && self.results.is_empty() {
-            match self.query.scope() {
-                Err(reason) => reason,
-                Ok(Some(scope)) if scope.term.is_empty() => "在目录后输入空格和关键词",
-                _ if self.status.starts_with("无法搜索") => "临时目录不可用",
-                _ => "此目录中没有匹配结果",
-            }
-        } else if matches!(self.query.mode, Mode::Files | Mode::Content)
-            && self.config.search_roots.is_empty()
-        {
-            "选择临时目录，或编辑默认搜索目录"
-        } else if self.query.mode == Mode::Content && self.query.text.is_empty() {
-            "输入要查找的文本"
-        } else if self.query.mode == Mode::Clipboard && self.clipboard_entries.is_empty() {
-            if self.config.clipboard_history {
-                "复制一些内容后，在这里回搜"
-            } else {
-                "记录已暂停，可在设置中开启"
-            }
-        } else {
-            "没有匹配结果"
-        };
-        let show_recent = self.query.mode == Mode::Apps
-            && self.query.text.is_empty()
-            && !self.history.entries.is_empty();
-        let recent = show_recent.then(|| self.recent(cx));
-        let theme = cx.theme();
-        let input_focused =
-            window.is_window_active() && self.input.focus_handle(cx).is_focused(window);
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .bg(theme.background)
-            .text_color(theme.foreground)
-            .capture_key_down(cx.listener(Self::key_down))
-            .child(
-                div()
-                    .h(px(46.))
-                    .px_5()
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(Icon::new(IconName::Command).with_size(px(16.)))
-                            .child(
-                                div()
-                                    .text_size(px(14.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child("Starter"),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .text_color(theme.muted_foreground)
-                            .child(
-                                Button::new("software-updates")
-                                    .label("软件更新")
-                                    .ghost()
-                                    .small()
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.open_software_updates(window, cx)
-                                    })),
-                            )
-                            .child(
-                                Button::new("workbench")
-                                    .label("工作台")
-                                    .ghost()
-                                    .small()
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.open_workbench(workbench::Section::Saved, window, cx)
-                                    })),
-                            )
-                            .child(
-                                Button::new("reminder-badge")
-                                    .label(self.reminder_badge())
-                                    .icon(IconName::Clock)
-                                    .ghost()
-                                    .small()
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.open_reminders("", window, cx)
-                                    })),
-                            )
-                            .child(
-                                Button::new("settings")
-                                    .icon(IconName::Settings2)
-                                    .ghost()
-                                    .small()
-                                    .tooltip("设置 ⌘,")
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.open_settings(window, cx)
-                                    })),
-                            ),
-                    ),
-            )
-            .child(
-                div()
-                    .mx_4()
-                    .px_2()
-                    .py_1p5()
-                    .flex_shrink_0()
-                    .rounded_xl()
-                    .border_1()
-                    .bg(theme.muted)
-                    .border_color(if input_focused {
-                        theme.primary.opacity(0.58)
-                    } else {
-                        theme.border
-                    })
-                    .child(
-                        Input::new(&self.input).large().appearance(false).prefix(
-                            Icon::new(IconName::Search)
-                                .with_size(px(20.))
-                                .text_color(theme.primary),
-                        ),
-                    ),
-            )
-            .child(self.launcher_navigation(cx))
-            .when(
-                matches!(self.query.mode, Mode::Files | Mode::Content),
-                |el| el.child(self.scope_bar(cx)),
-            )
-            .when_some(recent, |this, recent| this.child(recent))
-            .when(
-                matches!(self.update_status, UpdateStatus::Available { .. }),
-                |this| {
-                    this.child(
-                        Button::new("update-notice")
-                            .label(format!("{} · 查看更新", self.update_status.label()))
-                            .ghost()
-                            .small()
-                            .mx_3()
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_settings(window, cx);
-                                if let Some(settings) = &this.settings {
-                                    settings.update(cx, |settings, cx| {
-                                        settings.show_updates(window, cx)
-                                    });
-                                }
-                            })),
-                    )
-                },
-            )
-            .when(self.results.is_empty(), |this| {
-                this.child(
-                    div()
-                        .flex_1()
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .justify_center()
-                        .gap_3()
-                        .child(
-                            Icon::new(IconName::Search)
-                                .with_size(px(28.))
-                                .text_color(theme.muted_foreground),
-                        )
-                        .child(div().text_size(px(14.)).child(empty))
-                        .child(
-                            div()
-                                .text_size(px(12.))
-                                .text_color(theme.muted_foreground)
-                                .child(if self.query.mode == Mode::Clipboard {
-                                    "输入关键词，或用 图片 / 文件 / 链接 / 文本 / 日期 筛选"
-                                } else if self.query.mode == Mode::Files {
-                                    "例如  /f /path ~/Documents 项目报告"
-                                } else if self.query.mode == Mode::Content {
-                                    "例如  /c /path ~/code 关键词"
-                                } else {
-                                    "输入 / 查看全部功能，或直接搜索中文名称"
-                                }),
-                        ),
-                )
-            })
-            .when(!self.results.is_empty(), |this| {
-                if self.query.mode == Mode::Clipboard {
-                    this.child(
-                        div()
-                            .flex()
-                            .min_h_0()
-                            .flex_1()
-                            .w_full()
-                            .image_cache(retain_all("clip-thumbnails"))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .h_full()
-                                    .flex()
-                                    .flex_col()
-                                    .child(list),
-                            )
-                            .child(self.preview_sidebar(cx)),
-                    )
-                } else {
-                    this.child(list)
-                }
-            })
-            .child(
-                div()
-                    .px_5()
-                    .py_2()
-                    .bg(theme.muted)
-                    .flex_shrink_0()
-                    .border_t_1()
-                    .border_color(theme.border)
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .text_size(px(11.))
-                    .text_color(theme.muted_foreground)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_ellipsis()
-                            .child(self.status.clone()),
-                    )
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .ml_3()
-                            .child(if self.query.mode == Mode::Clipboard {
-                                "↑↓ 选择   ⌘Y 预览   ↵ 复制并收起   ⇧↵ 复制"
-                            } else if self.query.mode == Mode::Uninstall {
-                                "↑↓ 选择   ↵ 查看卸载确认   Esc 返回"
-                            } else if self
-                                .results
-                                .get(self.selected)
-                                .is_some_and(|c| c.path.as_os_str().is_empty())
-                            {
-                                "↑↓ 选择   ↵ 执行 / 查看   Esc 返回"
-                            } else {
-                                "↑↓ 选择   ↵ 打开   ⌘↵ 定位   ⇧↵ 复制"
-                            }),
-                    ),
-            )
-            .into_any_element()
+        self.render_launcher(window, cx).into_any_element()
     }
 }

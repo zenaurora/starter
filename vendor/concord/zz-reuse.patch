@@ -1,0 +1,2085 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 24062c5..c65c75d 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -20,9 +20,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "aes"
+-version = "0.9.3"
++version = "0.9.4"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "35f0f96ce78e38c3dc6d8948aa8163d06385be74000f3c7a95bf1eef35d3ea32"
++checksum = "fc0fc36d7440d015b45468ba08a21e80e056ebbd014c611c6298bb7503e04bd1"
+ dependencies = [
+  "cipher",
+  "cpubits",
+@@ -155,18 +155,18 @@ checksum = "683d7910e743518b0e34f1186f92494becacb047c7b6bf616c96772180fef923"
+ 
+ [[package]]
+ name = "android_system_properties"
+-version = "0.1.6"
++version = "0.1.7"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "ae221649c9976a6f6c56ae1facf410f3ddb33cc661c4b7b61020a912d4237fbc"
++checksum = "204ddd8b860c1ff4b89d3cef1d23180caa4d0c34d34c9c2b009bc441ffb94d0f"
+ dependencies = [
+  "libc",
+ ]
+ 
+ [[package]]
+ name = "anstream"
+-version = "1.0.0"
++version = "1.0.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "824a212faf96e9acacdbd09febd34438f8f711fb84e09a8916013cd7815ca28d"
++checksum = "85c097ce94629611e0a15ef1078a2fe2ce3b4a0f4b44708e85eeb09dd5f188eb"
+ dependencies = [
+  "anstyle",
+  "anstyle-parse",
+@@ -185,18 +185,18 @@ checksum = "940b3a0ca603d1eade50a4846a2afffd5ef57a9feac2c0e2ec2e14f9ead76000"
+ 
+ [[package]]
+ name = "anstyle-parse"
+-version = "1.0.0"
++version = "1.0.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "52ce7f38b242319f7cabaa6813055467063ecdc9d355bbb4ce0c68908cd8130e"
++checksum = "a0571a23d2188b4aae7adc1df454cc81d6232cf37674fa717ac119f6c74d0dc1"
+ dependencies = [
+  "utf8parse",
+ ]
+ 
+ [[package]]
+ name = "anstyle-query"
+-version = "1.1.5"
++version = "1.1.6"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "40c48f72fd53cd289104fc64099abca73db4166ad86ea0b4341abe65af83dadc"
++checksum = "76a5cf9d05ffa9c878c447b33b069605e890ebcd36d2761f86367873c2ecaa7f"
+ dependencies = [
+  "windows-sys 0.61.2",
+ ]
+@@ -214,9 +214,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "anyhow"
+-version = "1.0.104"
++version = "1.0.105"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "330a5ed07fa54e4702c9d6c4174f74427fc0ef6e214bbd677ae50a5099946470"
++checksum = "2cb931c189b85683d69a5cfad41d4d418671e1ac413dd209f3f2fc31e3cfd902"
+ 
+ [[package]]
+ name = "api-bench"
+@@ -263,9 +263,9 @@ checksum = "7d902e3d592a523def97af8f317b08ce16b7ab854c1985a0c671e6f15cebc236"
+ 
+ [[package]]
+ name = "arrayvec"
+-version = "0.7.8"
++version = "0.7.9"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "d3fb67a6e08acf24fdeccbac2cb6ac4305825bd1f117462e0e6f2f193345ad56"
++checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
+ 
+ [[package]]
+ name = "asn1-rs"
+@@ -279,7 +279,7 @@ dependencies = [
+  "nom 7.1.3",
+  "num-traits",
+  "rusticata-macros",
+- "thiserror 2.0.21",
++ "thiserror 2.0.27",
+  "time",
+ ]
+ 
+@@ -320,9 +320,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "async-task"
+-version = "4.7.1"
++version = "4.8.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "8b75356056920673b02621b35afd0f7dda9306d03c79a30f5c56c44cf256e3de"
++checksum = "ba73fde82d895a41b0f864a3657264424d9804474e343edc5ca2a4a804218736"
+ 
+ [[package]]
+ name = "async-trait"
+@@ -332,7 +332,7 @@ checksum = "82f6aeea286b8eb4dd3431a1be1b59d290ace00f5bfd8e2a159bc2a05e2c1667"
+ dependencies = [
+  "proc-macro2",
+  "quote",
+- "syn 3.0.9",
++ "syn 3.0.12",
+ ]
+ 
+ [[package]]
+@@ -532,14 +532,14 @@ dependencies = [
+ 
+ [[package]]
+ name = "blake3"
+-version = "1.8.7"
++version = "1.8.9"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "6d9e454fc11f76977dc803893aff6304ed33d6a26efae8696573bea74baa27ae"
++checksum = "68fe79e887dd9b3d00ffb29973ff39df3d99b81e6fefbde49636989bd56264d6"
+ dependencies = [
+  "arrayvec",
+  "cc",
+  "cfg-if",
+- "constant_time_eq",
++ "constant_time_eq 0.6.2",
+  "cpufeatures",
+ ]
+ 
+@@ -631,9 +631,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "bumpalo"
+-version = "3.20.3"
++version = "3.20.4"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "72f5acc6cb2ba439de613abc23857ec3d78374d8ed5ac84e9d11336e87da8649"
++checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
+ 
+ [[package]]
+ name = "byte_string"
+@@ -643,15 +643,15 @@ checksum = "11aade7a05aa8c3a351cedc44c3fc45806430543382fcc4743a9b757a2a0b4ed"
+ 
+ [[package]]
+ name = "byteorder"
+-version = "1.5.0"
++version = "1.5.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "1fd0f2584146f6f2ef48085050886acf353beff7305ebd1ae69500e27c67f64b"
++checksum = "34fb07aac3b9f547c7af8dc897dfe73c10847b6c71130c364bdd7891d979c816"
+ 
+ [[package]]
+ name = "bytes"
+-version = "1.12.1"
++version = "1.12.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "fc652a48c352aef3ea3aed32080501cf3ef6ed5da78602a020c991775b0aff04"
++checksum = "776dfebd015e2d8732c684a2c71003674ccb49457b539b9e82151ba38e96dd7c"
+ 
+ [[package]]
+ name = "camellia"
+@@ -682,9 +682,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "cc"
+-version = "1.10.0"
++version = "1.13.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "86e055fa6e3e40ad6187ba25b6855eeb635d5271f8e0f0e1e9a5826b8d75bea0"
++checksum = "53b4e5299ae8fd0d9e848f3efafd5b4feed729b8c731df9d62375cb1efdc3f4e"
+ dependencies = [
+  "find-msvc-tools",
+  "jobserver",
+@@ -818,7 +818,7 @@ dependencies = [
+  "heck",
+  "proc-macro2",
+  "quote",
+- "syn 3.0.9",
++ "syn 3.0.12",
+ ]
+ 
+ [[package]]
+@@ -844,9 +844,9 @@ checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
+ 
+ [[package]]
+ name = "colorchoice"
+-version = "1.0.5"
++version = "1.0.6"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "1d07550c9036bf2ae0c684c4297d503f838287c83c53686d05370d0e139ae570"
++checksum = "8f7f11958434c85b6efac08f8299dc08bd263184ce080232e2168940cda4368e"
+ 
+ [[package]]
+ name = "combine"
+@@ -923,7 +923,7 @@ dependencies = [
+  "hyper",
+  "pin-project-lite",
+  "ruzstd",
+- "thiserror 2.0.21",
++ "thiserror 2.0.27",
+  "tokio",
+  "tokio-util",
+  "uuid",
+@@ -1029,7 +1029,7 @@ dependencies = [
+  "rand",
+  "rustls",
+  "tempfile",
+- "thiserror 2.0.21",
++ "thiserror 2.0.27",
+  "tokio",
+  "tokio-rustls",
+  "tokio-util",
+@@ -1047,11 +1047,12 @@ dependencies = [
+  "concord-tls",
+  "http",
+  "http-body-util",
++ "httparse",
+  "hyper",
+  "hyper-util",
+  "sha2",
+  "tempfile",
+- "thiserror 2.0.21",
++ "thiserror 2.0.27",
+  "tokio",
+  "tokio-util",
+  "url",
+@@ -1063,7 +1064,7 @@ version = "0.1.1"
+ dependencies = [
+  "concord-platform",
+  "libc",
+- "libloading 0.9.0",
++ "libloading 0.9.1",
+  "sha2",
+  "tempfile",
+  "windows-sys 0.61.2",
+@@ -1080,8 +1081,8 @@ dependencies = [
+  "concord-dylib",
+  "concord-easytier-abi",
+  "concord-platform",
+- "libloading 0.9.0",
+- "thiserror 2.0.21",
++ "libloading 0.9.1",
++ "thiserror 2.0.27",
+  "tracing",
+ ]
+ 
+@@ -1147,7 +1148,7 @@ dependencies = [
+  "sha2",
+  "socket2",
+  "tempfile",
+- "thiserror 2.0.21",
++ "thiserror 2.0.27",
+  "time",
+  "tokio",
+  "tokio-rustls",
+@@ -1171,7 +1172,7 @@ dependencies = [
+  "concord-rpc",
+  "serde_json",
+  "tempfile",
+- "thiserror 2.0.21",
++ "thiserror 2.0.27",
+  "tokio",
+  "tokio-util",
+  "tracing",
+@@ -1201,7 +1202,7 @@ dependencies = [
+  "sha2",
+  "smallvec",
+  "tempfile",
+- "thiserror 2.0.21",
++ "thiserror 2.0.27",
+  "tokio",
+  "tokio-util",
+  "tracing",
+@@ -1220,7 +1221,7 @@ dependencies = [
+  "httparse",
+  "libc",
+  "socket2",
+- "thiserror 2.0.21",
++ "thiserror 2.0.27",
+  "tokio",
+  "tokio-util",
+  "tracing",
+@@ -1325,7 +1326,7 @@ dependencies = [
+  "sha2",
+  "simdutf8",
+  "tempfile",
+- "thiserror 2.0.21",
++ "thiserror 2.0.27",
+  "time",
+  "tokio",
+  "tokio-rustls",
+@@ -1396,7 +1397,7 @@ dependencies = [
+  "serde_json",
+  "socket2",
+  "tempfile",
+- "thiserror 2.0.21",
++ "thiserror 2.0.27",
+  "tikv-jemalloc-sys",
+  "time",
+  "tokio",
+@@ -1475,7 +1476,7 @@ dependencies = [
+  "shadowsocks",
+  "shake",
+  "tempfile",
+- "thiserror 2.0.21",
++ "thiserror 2.0.27",
+  "time",
+  "tokio",
+  "tokio-rustls",
+@@ -1502,7 +1503,7 @@ dependencies = [
+  "rcgen",
+  "rustls",
+  "sha2",
+- "thiserror 2.0.21",
++ "thiserror 2.0.27",
+  "tokio",
+ ]
+ 
+@@ -1547,7 +1548,7 @@ dependencies = [
+  "serde_json",
+  "smallvec",
+  "tempfile",
+- "thiserror 2.0.21",
++ "thiserror 2.0.27",
+ ]
+ 
+ [[package]]
+@@ -1586,7 +1587,7 @@ dependencies = [
+  "rustls-webpki",
+  "ruzstd",
+  "tempfile",
+- "thiserror 2.0.21",
++ "thiserror 2.0.27",
+  "time",
+  "tokio",
+  "tokio-boring",
+@@ -1633,12 +1634,12 @@ dependencies = [
+  "concord-dylib",
+  "concord-platform",
+  "libc",
+- "libloading 0.9.0",
++ "libloading 0.9.1",
+  "rustix",
+  "serde_json",
+  "sha2",
+  "tempfile",
+- "thiserror 2.0.21",
++ "thiserror 2.0.27",
+  "tracing",
+ ]
+ 
+@@ -1661,7 +1662,7 @@ dependencies = [
+  "rtnetlink",
+  "smoltcp",
+  "socket2",
+- "thiserror 2.0.21",
++ "thiserror 2.0.27",
+  "tokio",
+  "tokio-util",
+  "tracing",
+@@ -1693,7 +1694,7 @@ dependencies = [
+  "rand",
+  "serde_json",
+  "socket2",
+- "thiserror 2.0.21",
++ "thiserror 2.0.27",
+  "tokio",
+  "tokio-util",
+  "tracing",
+@@ -1720,6 +1721,15 @@ version = "0.4.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "3d52eff69cd5e647efe296129160853a42795992097e8af39800e1060caeea9b"
+ 
++[[package]]
++name = "constant_time_eq"
++version = "0.6.2"
++source = "registry+https://github.com/rust-lang/crates.io-index"
++checksum = "144e7f1de087984240b7816d47f698b414979faa6f40839c5b86d6bd47db57b7"
++dependencies = [
++ "rustversion",
++]
++
+ [[package]]
+ name = "convert_case"
+ version = "0.12.0"
+@@ -1775,9 +1785,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "crc32fast"
+-version = "1.5.3"
++version = "1.5.6"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "0ba106e844045ddc02c20768ac4b0b7cb45f2cc2ecbd833ac9f5dacb183c2055"
++checksum = "fd9ae8fcb3ea71b0b26338b4ffb13006bb175de8fd07921089a906ce7e5e6945"
+ dependencies = [
+  "cfg-if",
+ ]
+@@ -1796,13 +1806,13 @@ checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
+ 
+ [[package]]
+ name = "crypto-bigint"
+-version = "0.7.10"
++version = "0.7.12"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "9c035cb64cba03dad2fb921f3e218785e8cf9a41790da5eb3a1400f62fa2be11"
++checksum = "c20ddcb723ddbfd26159cd407e040dcfd3b07b1021a0d9548a8a63d3bdd47ddd"
+ dependencies = [
+  "cpubits",
+  "ctutils",
+- "getrandom 0.4.3",
++ "getrandom 0.4.4",
+  "hybrid-array",
+  "num-traits",
+  "rand_core",
+@@ -1817,7 +1827,7 @@ version = "0.2.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "ce6e4c961d6cd6c9a86db418387425e8bdeaf05b3c8bc1411e6dca4c252f1453"
+ dependencies = [
+- "getrandom 0.4.3",
++ "getrandom 0.4.4",
+  "hybrid-array",
+  "rand_core",
+ ]
+@@ -1833,9 +1843,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "ctutils"
+-version = "0.4.7"
++version = "0.4.9"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "a2376ffd6f96d8a9db59875b4b6b0237d6900b5baf64279714e05493ce64828a"
++checksum = "46e5308b8efe0682b61acf9a49226e64aadfad52dfe9d6e21566550b0bc3ae13"
+ dependencies = [
+  "cmov",
+  "subtle",
+@@ -1908,7 +1918,7 @@ dependencies = [
+  "defmt-parser",
+  "proc-macro2",
+  "quote",
+- "syn 3.0.9",
++ "syn 3.0.12",
+ ]
+ 
+ [[package]]
+@@ -1917,7 +1927,7 @@ version = "1.1.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "71958f69fb2de856c5dd51ac9377e986ca1aa5919f931bf5395a807277f889a0"
+ dependencies = [
+- "thiserror 2.0.21",
++ "thiserror 2.0.27",
+ ]
+ 
+ [[package]]
+@@ -1992,7 +2002,7 @@ checksum = "c6232dd377dcc64799954cbd3a9bb882e9cdc1308ccd87b1c098f1fb2eaf82a8"
+ dependencies = [
+  "proc-macro2",
+  "quote",
+- "syn 3.0.9",
++ "syn 3.0.12",
+ ]
+ 
+ [[package]]
+@@ -2136,9 +2146,9 @@ checksum = "00d174d5400e5e8fd687ad1049e2f578285fa914201b1af7e8b112a4546bd826"
+ 
+ [[package]]
+ name = "errno"
+-version = "0.3.14"
++version = "0.3.15"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
++checksum = "e35d6e78f4cebb90e51d543db8fe41528851d6deeef6ef21ebd4bfdc1e784776"
+ dependencies = [
+  "libc",
+  "windows-sys 0.61.2",
+@@ -2192,7 +2202,7 @@ version = "2.5.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223"
+ dependencies = [
+- "getrandom 0.4.3",
++ "getrandom 0.4.4",
+ ]
+ 
+ [[package]]
+@@ -2222,15 +2232,15 @@ dependencies = [
+ 
+ [[package]]
+ name = "find-msvc-tools"
+-version = "0.1.15"
++version = "0.1.17"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "1c66915cc5391097de7a2b0b972e8505aa33c0df401fd3a6811dbdb32881ba48"
++checksum = "f35b0b9b788e7109a8eb0607f5c8a13495edee3ef8e246f60f0664a7cd25b277"
+ 
+ [[package]]
+ name = "flate2"
+-version = "1.1.10"
++version = "1.1.11"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "6e634e2e0ebac1ee034020da1ca582e17ffe4e0f5e985823721e168928136dcb"
++checksum = "626d4928326b646e70f65ed36fc7cf9f206bdb68a0019ee7c6b4709da4e084c4"
+ dependencies = [
+  "crc32fast",
+  "miniz_oxide",
+@@ -2278,7 +2288,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "54f0d287c53ffd184d04d8677f590f4ac5379785529e5e08b1c8083acdd5c198"
+ dependencies = [
+  "memchr",
+- "thiserror 2.0.21",
++ "thiserror 2.0.27",
+ ]
+ 
+ [[package]]
+@@ -2329,7 +2339,7 @@ checksum = "ea5190182e6915eb873ddbc16e23b711b6eb1f9c00a0d0a3a91b5f6228475225"
+ dependencies = [
+  "proc-macro2",
+  "quote",
+- "syn 3.0.9",
++ "syn 3.0.12",
+ ]
+ 
+ [[package]]
+@@ -2429,7 +2439,7 @@ checksum = "9fb9654ba8355388abeb8dcb4fc62f511300867002afc858860463bdd9fe0c44"
+ dependencies = [
+  "proc-macro2",
+  "quote",
+- "syn 3.0.9",
++ "syn 3.0.12",
+ ]
+ 
+ [[package]]
+@@ -2461,16 +2471,6 @@ dependencies = [
+  "slab",
+ ]
+ 
+-[[package]]
+-name = "generic-array"
+-version = "1.4.5"
+-source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "337d46834ee672ab3e48caca2cb0c78cc174fb12b3a68d0d88f99a0519a5e36e"
+-dependencies = [
+- "rustversion",
+- "typenum",
+-]
+-
+ [[package]]
+ name = "getifaddrs"
+ version = "0.6.2"
+@@ -2509,14 +2509,14 @@ dependencies = [
+ 
+ [[package]]
+ name = "getrandom"
+-version = "0.4.3"
++version = "0.4.4"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "300e883d756b2e4ec94e02791f39b04b522276138852cfc41d9fb7e904106099"
++checksum = "5f75376cdd048a779756122d303fbc591883b726d51683b0d6f681990d188f3f"
+ dependencies = [
+  "cfg-if",
+  "js-sys",
+  "libc",
+- "r-efi 6.0.0",
++ "r-efi 7.2.0",
+  "rand_core",
+  "wasm-bindgen",
+ ]
+@@ -2548,7 +2548,7 @@ dependencies = [
+  "blake2",
+  "bytes",
+  "chacha20poly1305",
+- "constant_time_eq",
++ "constant_time_eq 0.4.2",
+  "duplicate",
+  "either",
+  "eyre",
+@@ -2651,9 +2651,9 @@ checksum = "e5274423e17b7c9fc20b6e7e208532f9b19825d82dfd615708b70edd83df41f1"
+ 
+ [[package]]
+ name = "hashbrown"
+-version = "0.17.1"
++version = "0.17.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "ed5909b6e89a2db4456e54cd5f673791d7eca6732202bbf2a9cc504fe2f9b84a"
++checksum = "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc"
+ dependencies = [
+  "allocator-api2",
+  "equivalent",
+@@ -2662,9 +2662,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "heapless"
+-version = "0.9.3"
++version = "0.9.4"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "25ba4bd83f9415b58b4ed8dc5714c76e626a105be4646c02630ad730ad3b5aa4"
++checksum = "411fdef4df93751117bd9ef8caa0e7f99c65dafec5bd84313eb8e2fdd75e32f2"
+ dependencies = [
+  "hash32",
+  "stable_deref_trait",
+@@ -2690,9 +2690,9 @@ checksum = "e712f64ec3850b98572bffac52e2c6f282b29fe6c5fa6d42334b30be438d95c1"
+ 
+ [[package]]
+ name = "hickory-proto"
+-version = "0.26.3"
++version = "0.26.4"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "12b92608f679a6fa515dd1d15c1ff89443026e391200a2c840c7afcba482893d"
++checksum = "927c672dc4fd1e4b7cfcb7b751fe1d5766638080b8d243b78165ef660c2061e7"
+ dependencies = [
+  "data-encoding",
+  "idna",
+@@ -2701,7 +2701,7 @@ dependencies = [
+  "once_cell",
+  "rand",
+  "ring",
+- "thiserror 2.0.21",
++ "thiserror 2.0.27",
+  "tinyvec",
+  "tracing",
+  "url",
+@@ -2759,9 +2759,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "http"
+-version = "1.5.0"
++version = "1.6.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "918d3568bebf352712bc2ef3d46a8bcf1a75b373be6539de198e9105cbbf9ce0"
++checksum = "a07dc2d082802d1782faa5b3c8ac252f3a4fc89f51e76c3f37dc2d1a5b857c05"
+ dependencies = [
+  "bytes",
+  "itoa",
+@@ -2816,9 +2816,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "hyper"
+-version = "1.12.0"
++version = "1.13.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "2c3e324da4c95177d6291d4c8730197c0d1822f8a9766814a4a44fa5ab797c9c"
++checksum = "0b4103e2402359816f712c8d94e2258d6a1af36030e67bdec27448b22526eb0c"
+ dependencies = [
+  "atomic-waker",
+  "bytes",
+@@ -3057,16 +3057,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "cc4e190f5d26ca7051642629da2c52fc03bde85a03197c99408dcd291734c855"
+ dependencies = [
+  "equivalent",
+- "hashbrown 0.17.1",
++ "hashbrown 0.17.2",
+  "serde",
+  "serde_core",
+ ]
+ 
+ [[package]]
+ name = "inout"
+-version = "0.2.5"
++version = "0.2.6"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "3b5cf4372d022092674a83b8febf5865f7a573cc0c5baec5e49c879b6a20978f"
++checksum = "3a580c13f0ffc335ef42dd3f6b1a41b726051c5e1656d9a3aa6fddb3c5dfbbf9"
+ dependencies = [
+  "block-padding",
+  "hybrid-array",
+@@ -3121,9 +3121,9 @@ checksum = "8e537132deb99c0eb4b752f0346b6a836200eaaa3516dd7e5514b63930a09e5d"
+ 
+ [[package]]
+ name = "ipnet"
+-version = "2.12.2"
++version = "2.12.3"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "791930b43c0d5973160d90a8f3894509f2b273430f5c5c73b668636d0287c5c0"
++checksum = "007d6e6b91097094791302ccc6cd0588e0700ddac5c6829035bcd71eff4dc433"
+ 
+ [[package]]
+ name = "ipnetwork"
+@@ -3157,9 +3157,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "itoa"
+-version = "1.0.18"
++version = "1.0.19"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "8f42a60cbdf9a97f5d2305f08a87dc4e09308d1276d28c869c684d7777685682"
++checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
+ 
+ [[package]]
+ name = "jaq-core"
+@@ -3272,7 +3272,7 @@ dependencies = [
+  "jni-sys",
+  "log",
+  "simd_cesu8",
+- "thiserror 2.0.21",
++ "thiserror 2.0.27",
+  "walkdir",
+  "windows-link",
+ ]
+@@ -3315,7 +3315,7 @@ version = "0.1.35"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "1c00acbd29eabad4a2392fa0e921c874934dbbf4194312ad20f04a0ed67a3cb3"
+ dependencies = [
+- "getrandom 0.4.3",
++ "getrandom 0.4.4",
+  "libc",
+ ]
+ 
+@@ -3358,9 +3358,9 @@ checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
+ 
+ [[package]]
+ name = "libc"
+-version = "0.2.191"
++version = "0.2.192"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "65cd87c9a6d60536580b316ad985726104730a5151c99845f2490428ef91240a"
++checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
+ 
+ [[package]]
+ name = "libloading"
+@@ -3374,9 +3374,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "libloading"
+-version = "0.9.0"
++version = "0.9.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "754ca22de805bb5744484a5b151a9e1a8e837d5dc232c2d7d8c2e3492edc8b60"
++checksum = "a1832accd5a4ca2795ace4d05d15c4039be15b62d3b950eff99746a990e3cc10"
+ dependencies = [
+  "cfg-if",
+  "windows-link",
+@@ -3411,9 +3411,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "log"
+-version = "0.4.34"
++version = "0.4.35"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "f9f8bd3e56ce4dfc153cf470fffbfa98c7620958b312ca5c3a4b8d5181fd13c6"
++checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
+ 
+ [[package]]
+ name = "lru-slab"
+@@ -3452,7 +3452,7 @@ dependencies = [
+  "ipnetwork",
+  "memchr",
+  "serde",
+- "thiserror 2.0.21",
++ "thiserror 2.0.27",
+ ]
+ 
+ [[package]]
+@@ -3473,9 +3473,9 @@ checksum = "7ebb8d8732c6a6df3d8f032a82911cfc747e00efb95cc46e8d0acd5b5b88570c"
+ 
+ [[package]]
+ name = "memchr"
+-version = "2.8.3"
++version = "2.8.4"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
++checksum = "4566d79b1fa17cb1520b5ec00f8d8865b2121b8e2e27a6ebbac504f45d86eb36"
+ 
+ [[package]]
+ name = "memoffset"
+@@ -3796,7 +3796,7 @@ dependencies = [
+  "log",
+  "rand",
+  "sha2",
+- "thiserror 2.0.21",
++ "thiserror 2.0.27",
+  "tokio",
+  "windows",
+  "windows-strings",
+@@ -3887,22 +3887,22 @@ dependencies = [
+ 
+ [[package]]
+ name = "pin-project"
+-version = "1.1.13"
++version = "1.2.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "2466b2336ed02bcdca6b294417127b90ec92038d1d5c4fbeac971a922e0e0924"
++checksum = "a6c2123f4708bbd422630a6dae7c03f678b1ce1f1c99e4c4b3beac69c8174cc9"
+ dependencies = [
+  "pin-project-internal",
+ ]
+ 
+ [[package]]
+ name = "pin-project-internal"
+-version = "1.1.13"
++version = "1.2.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "c96395f0a926bc13b1c17622aaddda1ecb55d49c8f1bf9777e4d877800a43f8b"
++checksum = "358938fd6df944c1e44bb328b60fb275f13c804aac47ba26a1165d45a3f87756"
+ dependencies = [
+  "proc-macro2",
+  "quote",
+- "syn 2.0.119",
++ "syn 3.0.12",
+ ]
+ 
+ [[package]]
+@@ -4075,14 +4075,14 @@ dependencies = [
+  "proc-macro-error-attr3",
+  "proc-macro2",
+  "quote",
+- "syn 3.0.9",
++ "syn 3.0.12",
+ ]
+ 
+ [[package]]
+ name = "proc-macro2"
+-version = "1.0.107"
++version = "1.0.113"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
++checksum = "00f528c9ee4b908f08eb962dc889d0131b4f10de6eecd9e83c18fbaee1bef229"
+ dependencies = [
+  "unicode-ident",
+ ]
+@@ -4138,7 +4138,7 @@ dependencies = [
+  "rustc-hash",
+  "rustls",
+  "socket2",
+- "thiserror 2.0.21",
++ "thiserror 2.0.27",
+  "tokio",
+  "tracing",
+  "web-time",
+@@ -4150,7 +4150,7 @@ version = "0.11.19"
+ dependencies = [
+  "aws-lc-rs",
+  "bytes",
+- "getrandom 0.4.3",
++ "getrandom 0.4.4",
+  "lru-slab",
+  "rand",
+  "rand_pcg",
+@@ -4159,7 +4159,7 @@ dependencies = [
+  "rustls",
+  "rustls-pki-types",
+  "slab",
+- "thiserror 2.0.21",
++ "thiserror 2.0.27",
+  "tinyvec",
+  "tracing",
+  "web-time",
+@@ -4196,18 +4196,18 @@ checksum = "69cdb34c158ceb288df11e18b4bd39de994f6657d83847bdffdbd7f346754b0f"
+ 
+ [[package]]
+ name = "r-efi"
+-version = "6.0.0"
++version = "7.2.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
++checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
+ 
+ [[package]]
+ name = "rand"
+-version = "0.10.3"
++version = "0.10.4"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "65c9fb96cbc91e3478eaae79a69fcd3f1ae4ad052e471fe6732fff548984b4af"
++checksum = "8f6fa277c67e6ea590466f04c3fe82cb509f0864fe470643e5570de9514a9b11"
+ dependencies = [
+  "chacha20",
+- "getrandom 0.4.3",
++ "getrandom 0.4.4",
+  "rand_core",
+ ]
+ 
+@@ -4219,18 +4219,18 @@ checksum = "63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69"
+ 
+ [[package]]
+ name = "rand_pcg"
+-version = "0.10.2"
++version = "0.10.3"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "caa0f4137e1c0a72f4c651489402276c8e8e1cf081f3b0ba156d2cbeef09e86a"
++checksum = "eb95882a1e14462c69aea9984bb261293ccfe6022ef8de0eda18bd5afb0052df"
+ dependencies = [
+  "rand_core",
+ ]
+ 
+ [[package]]
+ name = "rcgen"
+-version = "0.14.10"
++version = "0.14.12"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "8774e05a7d0de114588e6a28fe7e71694b82614ed569d86d8b389dfbc98b8ad8"
++checksum = "583c44c2a24fa99b42f798a62fb22a13ec819d1d381d58a424453ebfda8e724e"
+ dependencies = [
+  "aws-lc-rs",
+  "pem",
+@@ -4266,14 +4266,14 @@ checksum = "92ecd8964f8453721699a1ed72037b0db49ce2f5a5138486ee89bed6f67cdf3a"
+ dependencies = [
+  "proc-macro2",
+  "quote",
+- "syn 3.0.9",
++ "syn 3.0.12",
+ ]
+ 
+ [[package]]
+ name = "regex"
+-version = "1.13.1"
++version = "1.13.2"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "f020237b6c8eed93db2e2cb53c00c60a8e1bc73da7d073199a1180401450218d"
++checksum = "9807af0e638c12e753aa1b4e601791bf2a8f71274023c8bbeec12fc149950857"
+ dependencies = [
+  "aho-corasick",
+  "memchr",
+@@ -4283,9 +4283,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "regex-automata"
+-version = "0.4.18"
++version = "0.4.19"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "ad8553b9b26413251cbf30e620595c7a41b3887f03da04579c0e6b0d6a06b4b2"
++checksum = "41d60ef07df457506a0a1a2073112eb4aae5733dbd2813c3da77d1b0fd441158"
+ dependencies = [
+  "aho-corasick",
+  "memchr",
+@@ -4300,9 +4300,9 @@ checksum = "b6a15a2fa0bfda9361941c45550896ae87b15cc6c8c939ea350079670332e211"
+ 
+ [[package]]
+ name = "regex-syntax"
+-version = "0.8.11"
++version = "0.8.12"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "d6f6ff9a378485b298a5286656da665ba74413d36db0979633275d2e708145d4"
++checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
+ 
+ [[package]]
+ name = "relative-path"
+@@ -4367,7 +4367,7 @@ version = "0.14.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "6657979a24d543e5fc66f32cef2f47ca82ce8eb55cec5f7d59a12b7b570bbf24"
+ dependencies = [
+- "hashbrown 0.17.1",
++ "hashbrown 0.17.2",
+  "relative-path",
+  "rquickjs-sys",
+ ]
+@@ -4384,7 +4384,7 @@ dependencies = [
+  "proc-macro2",
+  "quote",
+  "rquickjs-core",
+- "syn 3.0.9",
++ "syn 3.0.12",
+ ]
+ 
+ [[package]]
+@@ -4416,9 +4416,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "russh"
+-version = "0.65.1"
++version = "0.65.4"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "94be3d86c71b9ed220a675c405e35c7a02565a009bf8da2e9cc13a700320a5c5"
++checksum = "569d8c45e20c123af2fc5ecb4803fde0a98572449ba4c24ed97741d7b02fedf7"
+ dependencies = [
+  "aes",
+  "aws-lc-rs",
+@@ -4440,8 +4440,7 @@ dependencies = [
+  "elliptic-curve",
+  "enum_dispatch",
+  "futures",
+- "generic-array",
+- "getrandom 0.4.3",
++ "getrandom 0.4.4",
+  "ghash",
+  "hex-literal",
+  "hmac",
+@@ -4475,7 +4474,7 @@ dependencies = [
+  "ssh-encoding",
+  "ssh-key",
+  "subtle",
+- "thiserror 2.0.21",
++ "thiserror 2.0.27",
+  "tokio",
+  "typenum",
+  "universal-hash",
+@@ -4543,9 +4542,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "rustc-hash"
+-version = "2.1.3"
++version = "2.1.4"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "6b1e7f9a428571be2dc5bc0505c13fb6bf936822b894ec87abf8a08a4e51742d"
++checksum = "ca420ddf5554e546a707e0ecb8bd311d505ee00b40982a7064b8bdc48aa59336"
+ 
+ [[package]]
+ name = "rustc_version"
+@@ -4696,7 +4695,7 @@ dependencies = [
+  "proc-macro2",
+  "quote",
+  "serde_derive_internals",
+- "syn 3.0.9",
++ "syn 3.0.12",
+ ]
+ 
+ [[package]]
+@@ -4725,7 +4724,7 @@ checksum = "9b68e2ea526d9fb32f23ca8894fb5da9e743f34c2f41701f0501dc8a25c4b343"
+ dependencies = [
+  "proc-macro2",
+  "quote",
+- "syn 3.0.9",
++ "syn 3.0.12",
+ ]
+ 
+ [[package]]
+@@ -4798,9 +4797,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "serde"
+-version = "1.0.229"
++version = "1.0.230"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba"
++checksum = "8437a8b4601ee770ce0c773480d21c760ee62f8fd64acfa662c4ab70a984f7a9"
+ dependencies = [
+  "serde_core",
+  "serde_derive",
+@@ -4808,22 +4807,22 @@ dependencies = [
+ 
+ [[package]]
+ name = "serde_core"
+-version = "1.0.229"
++version = "1.0.230"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "67dca2c9c51e58a4791a4b1ed58308b39c64224d349a935ab5039aa360942a48"
++checksum = "10d1b8f4d9b0d838d1d99669695e4f1624eee663c864b8082bf19e9ee97d9d28"
+ dependencies = [
+  "serde_derive",
+ ]
+ 
+ [[package]]
+ name = "serde_derive"
+-version = "1.0.229"
++version = "1.0.230"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "e7a5d71263a5a7d47b41f6b3f06ba276f10cc18b0931f1799f710578e2309348"
++checksum = "b0ae7ca74a3d1f19b1f0505dd53c9be96d8f4b54175516764124da7422cfb85e"
+ dependencies = [
+  "proc-macro2",
+  "quote",
+- "syn 3.0.9",
++ "syn 3.0.12",
+ ]
+ 
+ [[package]]
+@@ -4834,7 +4833,7 @@ checksum = "f852137cce035d6a4df67ccce505ff6b3e9fd3a10e3e52b24dc71e650bb1a9bd"
+ dependencies = [
+  "proc-macro2",
+  "quote",
+- "syn 3.0.9",
++ "syn 3.0.12",
+ ]
+ 
+ [[package]]
+@@ -4934,7 +4933,7 @@ dependencies = [
+  "shadowsocks-crypto",
+  "socket2",
+  "spin 0.12.3",
+- "thiserror 2.0.21",
++ "thiserror 2.0.27",
+  "tokio",
+  "tokio-tfo",
+  "trait-variant",
+@@ -5004,9 +5003,9 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
+ 
+ [[package]]
+ name = "signal-hook-registry"
+-version = "1.4.8"
++version = "1.4.9"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "c4db69cba1110affc0e9f7bcd48bbf87b3f4fc7c61fc9155afd4c469eb3d6c1b"
++checksum = "e8688983a5d291cd2220e0f2823aa7b29a2c221ae7066b5815408ea3a3808a34"
+ dependencies = [
+  "errno",
+  "libc",
+@@ -5030,11 +5029,10 @@ checksum = "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea"
+ 
+ [[package]]
+ name = "simd_cesu8"
+-version = "1.2.0"
++version = "1.2.1"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "11031e251abf8611c80f460e19dbdeb54a66db918e49c65a7065b46ac7aec520"
++checksum = "51d61a816cde498a2e06c57cadc42c3f2f149eadcaf9e18ab388d4190d683873"
+ dependencies = [
+- "rustc_version",
+  "simdutf8",
+ ]
+ 
+@@ -5061,9 +5059,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "smallvec"
+-version = "1.16.4"
++version = "1.16.6"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "d0d5d4b1981b8bbbb7aed204cae5726d683d5d6ac7e74ec54122ea28f315e7c8"
++checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
+ 
+ [[package]]
+ name = "smoltcp"
+@@ -5160,9 +5158,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "ssh-key"
+-version = "0.7.0-rc.11"
++version = "0.7.0-rc.12"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "f9a32fae177b74a22aa9c5b01bf7e68b33545be32d9e381e248058d2adc15ce3"
++checksum = "0701b552e6bd8f13a6e07bde25307c32d7daad80a79b65832d110c0416e7b638"
+ dependencies = [
+  "argon2",
+  "bcrypt-pbkdf",
+@@ -5220,9 +5218,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "syn"
+-version = "3.0.9"
++version = "3.0.12"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "d78c8dee4c7bf0e14673097256fed6142ce9d3b85a408189d07482442145823b"
++checksum = "b72eeaa69e2cd64084ba427a92c2838858189ee7942021345e2e5cedf20f3ae5"
+ dependencies = [
+  "proc-macro2",
+  "quote",
+@@ -5248,7 +5246,7 @@ checksum = "901704edd0dfe137f1987838ee4f259e4e063c31371bdb423f7ae38ec6f77f02"
+ dependencies = [
+  "proc-macro2",
+  "quote",
+- "syn 3.0.9",
++ "syn 3.0.12",
+ ]
+ 
+ [[package]]
+@@ -5258,7 +5256,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
+ dependencies = [
+  "fastrand",
+- "getrandom 0.4.3",
++ "getrandom 0.4.4",
+  "once_cell",
+  "rustix",
+  "windows-sys 0.61.2",
+@@ -5275,11 +5273,11 @@ dependencies = [
+ 
+ [[package]]
+ name = "thiserror"
+-version = "2.0.21"
++version = "2.0.27"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "09e52cb86a36cede5cb101bf8908837b3e4c6e5e59fe7fd85c23fb56200d189e"
++checksum = "ea02127266918ef4da7ab8c4599b7fbd21e7bc6627fc2454b9834b3a17cfb7c6"
+ dependencies = [
+- "thiserror-impl 2.0.21",
++ "thiserror-impl 2.0.27",
+ ]
+ 
+ [[package]]
+@@ -5295,13 +5293,14 @@ dependencies = [
+ 
+ [[package]]
+ name = "thiserror-impl"
+-version = "2.0.21"
++version = "2.0.27"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "fe5197923287db20a58125f0bc85c062f7f2c892de97b18c356f9efb14b28524"
++checksum = "8affb847cf9e2042115052c2c7103652ebffd3a83225849e2434b0266e7a0e1f"
+ dependencies = [
+  "proc-macro2",
+  "quote",
+- "syn 3.0.9",
++ "syn 3.0.12",
++ "unicode-ident",
+ ]
+ 
+ [[package]]
+@@ -5414,7 +5413,7 @@ checksum = "78773a2a397f451582ce068015985c33193cf6dea8b74d2a639fe457b2f07b0e"
+ dependencies = [
+  "proc-macro2",
+  "quote",
+- "syn 3.0.9",
++ "syn 3.0.12",
+ ]
+ 
+ [[package]]
+@@ -5491,9 +5490,9 @@ dependencies = [
+ 
+ [[package]]
+ name = "toml_edit"
+-version = "0.25.17+spec-1.1.0"
++version = "0.25.18+spec-1.1.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "e3641d5bbb5349a79e1020a242d251efbc546ad8048d133958323ce9c40a9c9c"
++checksum = "1ec6e78bd70db9420d8d212fa9dc97f116448a1ceff5d00eabb991d407e21396"
+ dependencies = [
+  "indexmap",
+  "toml_datetime",
+@@ -5580,7 +5579,7 @@ dependencies = [
+  "getifaddrs",
+  "ipnet",
+  "libc",
+- "libloading 0.9.0",
++ "libloading 0.9.1",
+  "log",
+  "nix",
+  "route_manager",
+@@ -5604,7 +5603,7 @@ dependencies = [
+  "log",
+  "rand",
+  "sha1",
+- "thiserror 2.0.21",
++ "thiserror 2.0.27",
+ ]
+ 
+ [[package]]
+@@ -5698,9 +5697,9 @@ checksum = "a2c754d6c33795a1c324727428e5a7dedb5b06195f9890bdbcba760d3e246563"
+ 
+ [[package]]
+ name = "unicode-segmentation"
+-version = "1.13.3"
++version = "1.14.0"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "c6f5d3c3b1bf09027a88a6bc961fc00497d651009560b5463668dc81b0fa87a8"
++checksum = "8d309bcbf7a8c8c9b320728bfe9b8c49c0f177e26fd5bff47528db4cb7df8ddc"
+ 
+ [[package]]
+ name = "universal-hash"
+@@ -5765,11 +5764,11 @@ checksum = "3a3b425286980a367278453f3b6d28cdcb134b574e5a35824a6ff5eebad50bb6"
+ 
+ [[package]]
+ name = "uuid"
+-version = "1.29.0"
++version = "1.29.3"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "4a0e2d11620c50695fe12bbbfde96b3477fe606e7284c22d505c12ce51214514"
++checksum = "3c14b15dffa2f4bd712103e857140aa04a4f2ff6e955c77d7eb8e53ee02a3b64"
+ dependencies = [
+- "getrandom 0.4.3",
++ "getrandom 0.4.4",
+  "js-sys",
+  "wasm-bindgen",
+ ]
+@@ -5856,7 +5855,7 @@ dependencies = [
+  "bumpalo",
+  "proc-macro2",
+  "quote",
+- "syn 3.0.9",
++ "syn 3.0.12",
+  "wasm-bindgen-shared",
+ ]
+ 
+@@ -6184,9 +6183,9 @@ checksum = "d6bbff5f0aada427a1e5a6da5f1f98158182f26556f345ac9e04d36d0ebed650"
+ 
+ [[package]]
+ name = "winnow"
+-version = "1.0.4"
++version = "1.0.5"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "23b97319f7b8343df12cc98938e5c3eb436064524c8d2b4e30a1d3a36eecdf81"
++checksum = "8c3b93199df0ab874cdf0c6a94f0a0dc3423fe41f1cafb62b8bd7b1deb277aef"
+ dependencies = [
+  "memchr",
+ ]
+@@ -6246,7 +6245,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
+ checksum = "e7e8131a03190127fb2263afc72b322ecadae46b6ff8c6f399ff5d02f5559af6"
+ dependencies = [
+  "curve25519-dalek",
+- "getrandom 0.4.3",
++ "getrandom 0.4.4",
+  "rand_core",
+  "zeroize",
+ ]
+@@ -6265,7 +6264,7 @@ dependencies = [
+  "nom 7.1.3",
+  "oid-registry",
+  "rusticata-macros",
+- "thiserror 2.0.21",
++ "thiserror 2.0.27",
+  "time",
+ ]
+ 
+@@ -6315,24 +6314,24 @@ checksum = "ec8ebde2db3681e8c9980cc27822030e68752690ddfa9473e739aeb4dbde6d71"
+ dependencies = [
+  "proc-macro2",
+  "quote",
+- "syn 3.0.9",
++ "syn 3.0.12",
+  "synstructure 0.14.0",
+ ]
+ 
+ [[package]]
+ name = "zerocopy"
+-version = "0.8.63"
++version = "0.8.66"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "e5fe1f8f1b06191a00962174c61aa5005e0bb391a6d80d07e24d115c01a92ed8"
++checksum = "cba8a86aee14fc8cc6c208af60854b3d4ab7185a9a369a12c648faa2716ff42a"
+ dependencies = [
+  "zerocopy-derive",
+ ]
+ 
+ [[package]]
+ name = "zerocopy-derive"
+-version = "0.8.63"
++version = "0.8.66"
+ source = "registry+https://github.com/rust-lang/crates.io-index"
+-checksum = "863ad3ac83293fb4d740aedbfdc9240dd8d1a50c1099acd76ce80ce7c7230c7f"
++checksum = "f89bca3b96ceb3cfcb4572790402f977442270d252b9a8504ebc258760c55f94"
+ dependencies = [
+  "proc-macro2",
+  "quote",
+@@ -6356,7 +6355,7 @@ checksum = "f75b4683f6c7f45248d4d64056a24298c6281e0993356d7d1b4a1a962ef10d4a"
+ dependencies = [
+  "proc-macro2",
+  "quote",
+- "syn 3.0.9",
++ "syn 3.0.12",
+  "synstructure 0.14.0",
+ ]
+ 
+@@ -6411,7 +6410,7 @@ checksum = "c3743ddbf47738d929cd1ae2e199d40d0162979dfe31aef8ae646d2bf00bf97a"
+ dependencies = [
+  "proc-macro2",
+  "quote",
+- "syn 3.0.9",
++ "syn 3.0.12",
+ ]
+ 
+ [[package]]
+diff --git a/bins/desktop/src/main.rs b/bins/desktop/src/main.rs
+index a7c7038..647cfea 100644
+--- a/bins/desktop/src/main.rs
++++ b/bins/desktop/src/main.rs
+@@ -60,6 +60,27 @@ fn main() -> ExitCode {
+         println!("{}", concord_engine::VERSION);
+         return ExitCode::SUCCESS;
+     }
++    if first == "--list-geosite" {
++        let Some(path) = args.next() else {
++            return ExitCode::FAILURE;
++        };
++        if args.next().is_some() {
++            return ExitCode::FAILURE;
++        }
++        return match concord_engine::ops::list_geosite_codes(std::path::Path::new(&path)) {
++            Ok(codes) => {
++                use std::io::Write;
++                let mut out = std::io::BufWriter::new(std::io::stdout().lock());
++                for code in codes {
++                    if writeln!(out, "{code}").is_err() {
++                        return ExitCode::FAILURE;
++                    }
++                }
++                ExitCode::SUCCESS
++            }
++            Err(_) => ExitCode::FAILURE,
++        };
++    }
+     #[cfg(feature = "full")]
+     if first == "-t" {
+         return match check::parse(args) {
+diff --git a/crates/api/src/control.rs b/crates/api/src/control.rs
+index 9431135..70ee8b2 100644
+--- a/crates/api/src/control.rs
++++ b/crates/api/src/control.rs
+@@ -18,6 +18,7 @@ use crate::fds::AdoptedFds;
+ 
+ mod compose;
+ mod config;
++mod introspect;
+ mod lifecycle;
+ mod measurements;
+ mod memory;
+diff --git a/crates/config/src/proxy/mod.rs b/crates/config/src/proxy/mod.rs
+index 8ef8c3f..3158981 100644
+--- a/crates/config/src/proxy/mod.rs
++++ b/crates/config/src/proxy/mod.rs
+@@ -1,3 +1,4 @@
++mod catalog;
+ mod easytier;
+ mod openvpn;
+ mod parse;
+@@ -5,6 +6,8 @@ mod rematch;
+ mod types;
+ mod warn;
+ 
++pub use catalog::{ProtocolSpec, protocol_catalog};
++
+ pub use easytier::{EasyTierOpts, EasyTierPeer};
+ pub use openvpn::{OPENVPN_AUTHS, OPENVPN_CIPHERS, OpenVpnOpts, normalize_openvpn_cipher};
+ pub use parse::{
+diff --git a/crates/config/src/rule.rs b/crates/config/src/rule.rs
+index fa830f6..a9baabe 100644
+--- a/crates/config/src/rule.rs
++++ b/crates/config/src/rule.rs
+@@ -428,6 +428,82 @@ pub fn parse_rule(line: &str) -> Result<RuleDef> {
+     rule_of(parts, line)
+ }
+ 
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct RuleInspection {
++    pub kind: String,
++    pub payload: String,
++    pub target: String,
++    pub canonical_condition: String,
++    pub params: Vec<String>,
++    pub no_resolve: bool,
++    pub src: bool,
++    pub extended: bool,
++    pub subscription_safe: bool,
++    pub geosite_codes: Vec<String>,
++    pub geoip_codes: Vec<String>,
++    pub rule_sets: Vec<String>,
++}
++
++/// Parses a single Clash rule (or classical rule-set entry) with Concord's
++/// authoritative rule parser and returns structured fields for host apps.
++pub fn inspect_rule_line(line: &str, classical: bool) -> Result<RuleInspection> {
++    let def = if classical {
++        parse_entry(line)?
++    } else {
++        parse_rule(line)?
++    };
++    let parts = split_rule(line, !classical);
++    let kind = def.cond.type_name().to_string();
++    let payload = parts.payload.into_owned();
++    let target = if classical {
++        String::new()
++    } else {
++        def.target.clone()
++    };
++    let canonical_condition = if kind == "MATCH" {
++        String::new()
++    } else if QUOTED_PAYLOAD.contains(&kind.as_str()) {
++        format!("{kind},\"{payload}\"")
++    } else {
++        format!("{kind},{payload}")
++    };
++    let mut subscription_safe = true;
++    let mut geosite_codes = Vec::new();
++    let mut geoip_codes = Vec::new();
++    let mut rule_sets = Vec::new();
++    def.cond.walk(&mut |cond| match cond {
++        Cond::Script { .. }
++        | Cond::SubRule(_)
++        | Cond::ProcessPath(_)
++        | Cond::ProcessPathRegex(_)
++        | Cond::ProcessPathWildcard(_)
++        | Cond::InName(_)
++        | Cond::RematchName(_)
++        | Cond::UrlRegex(_)
++        | Cond::UserAgent(_) => {
++            subscription_safe = false;
++        }
++        Cond::GeoSite(code) => geosite_codes.push(code.clone()),
++        Cond::GeoIp(code) | Cond::SrcGeoIp(code) => geoip_codes.push(code.clone()),
++        Cond::RuleSet(name) => rule_sets.push(name.clone()),
++        _ => {}
++    });
++    Ok(RuleInspection {
++        kind,
++        payload,
++        target,
++        canonical_condition,
++        params: parts.params.into_iter().map(String::from).collect(),
++        no_resolve: def.no_resolve,
++        src: def.src,
++        extended: def.extended,
++        subscription_safe,
++        geosite_codes,
++        geoip_codes,
++        rule_sets,
++    })
++}
++
+ /// A classical rule-set entry, which carries no target and cannot be a rule that
+ /// needs one or reaches outside the set.
+ pub fn parse_entry(entry: &str) -> Result<RuleDef> {
+diff --git a/crates/download/Cargo.toml b/crates/download/Cargo.toml
+index 8bffce0..f6b9117 100644
+--- a/crates/download/Cargo.toml
++++ b/crates/download/Cargo.toml
+@@ -22,6 +22,7 @@ bytes = { workspace = true }
+ hyper = { workspace = true }
+ hyper-util = { workspace = true }
+ http = { workspace = true }
++httparse = { workspace = true }
+ http-body-util = { workspace = true }
+ sha2 = { workspace = true }
+ thiserror = { workspace = true }
+diff --git a/crates/download/src/lib.rs b/crates/download/src/lib.rs
+index 3433d55..556e1c0 100644
+--- a/crates/download/src/lib.rs
++++ b/crates/download/src/lib.rs
+@@ -2,6 +2,7 @@
+ 
+ mod error;
+ mod fetch;
++pub mod head_probe;
+ pub mod http;
+ 
+ pub use error::{FetchError, FetchErrorKind};
+diff --git a/crates/engine/src/ops.rs b/crates/engine/src/ops.rs
+index aaeb23c..a1f9231 100644
+--- a/crates/engine/src/ops.rs
++++ b/crates/engine/src/ops.rs
+@@ -249,6 +249,17 @@ pub async fn dump_rule_set_bytes(bytes: Vec<u8>) -> Result<String, Failure> {
+         .map_err(|errors| Failure::core(errors.join("\n")))
+ }
+ 
++pub use concord_config::proxy::{ProtocolSpec, protocol_catalog};
++pub use concord_config::rule::{RuleInspection, inspect_rule_line};
++
++pub fn list_geosite_codes(path: &Path) -> Result<Vec<String>, Failure> {
++    concord_rules::geo::list_site_file(path).map_err(|err| Failure::core(err.to_string()))
++}
++
++pub async fn list_geosite_codes_async(path: PathBuf) -> Result<Vec<String>, Failure> {
++    on_parse_stack(move || list_geosite_codes(&path)).await?
++}
++
+ /// The id is rendered from an integer, so the last path element cannot carry a
+ /// separator or `..`; that is what keeps this from deleting anything else.
+ pub(crate) fn clear_effect(home: &HomeDir, profile_id: i64) -> Result<(), Failure> {
+diff --git a/crates/group/src/urltest.rs b/crates/group/src/urltest.rs
+index 946b9b9..da34edc 100644
+--- a/crates/group/src/urltest.rs
++++ b/crates/group/src/urltest.rs
+@@ -2,11 +2,10 @@ use std::sync::atomic::Ordering;
+ use std::sync::{Arc, Mutex, PoisonError};
+ use std::time::Duration;
+ 
+-use ::http::Method;
+-use bytes::Bytes;
+ use concord_common::sync::lock;
+ use concord_common::{CoreEvent, DelayResult, DialCx, Initiator, Network};
+-use concord_download::http::{self, Target, TlsSettings};
++use concord_download::head_probe::{ReuseOutcome, probe_head};
++use concord_download::http::Target;
+ use futures_util::stream::{self, StreamExt};
+ use tokio::time::Instant;
+ 
+@@ -19,12 +18,6 @@ use crate::outbounds::{Outbounds, Resolved, dummy_flow};
+ use crate::smart::answered;
+ 
+ const ROUND_CONCURRENCY: usize = 10;
+-const HEAD_LIMIT: usize = 10 << 20;
+-
+-/// What Go's http.Client adds to a HEAD request on its own.
+-fn head_headers() -> [(String, String); 1] {
+-    [("user-agent".into(), "Go-http-client/1.1".into())]
+-}
+ 
+ /// Which node a delay test is of, and whose deadline it runs under.
+ pub enum DelayTarget {
+@@ -166,7 +159,7 @@ impl Outbounds {
+     ) -> Result<(u16, bool), String> {
+         let target = Target::parse(url).map_err(|err| err.to_string())?;
+         let unified = self.shared.defaults.unified_delay();
+-        let mut started = Instant::now();
++        let started = Instant::now();
+         let dst = target.address();
+         let flow = dummy_flow(dst.clone(), Network::Tcp);
+         let (leaf, chain) = match self.walk(node.clone(), &flow, dst.domain(), Touch::Yes) {
+@@ -189,49 +182,35 @@ impl Outbounds {
+                 return Err(err.to_string());
+             }
+         };
+-        let settings = TlsSettings {
+-            trust: self.shared.trust.clone(),
+-            skip_cert_verify: false,
++        let outcome = probe_head(
++            io,
++            &target,
++            self.shared.trust.clone(),
++            unified,
++            Vec::new(),
++            deadline,
++        )
++        .await;
++        let Some(first_status) = outcome.status else {
++            return Err(outcome.error.unwrap_or_else(|| "probe failed".to_string()));
+         };
+-        let mut connection = http::connect(io, &target, &settings, &self.shared.tasks)
+-            .await
+-            .map_err(|err| err.to_string())?;
+-        let first = connection
+-            .send(
+-                Method::HEAD,
+-                &head_headers(),
+-                Bytes::new(),
+-                HEAD_LIMIT as u64,
+-            )
+-            .await
+-            .map_err(|err| err.to_string())?;
+-        let mut status = first.status;
+-        if unified {
+-            let second = Instant::now();
+-            match connection
+-                .send(
+-                    Method::HEAD,
+-                    &head_headers(),
+-                    Bytes::new(),
+-                    HEAD_LIMIT as u64,
+-                )
+-                .await
+-            {
+-                Ok(response) => {
+-                    status = response.status;
+-                    started = second;
+-                }
+-                Err(err) if url.starts_with("http://") => {
++        let (status, millis) = match outcome.reuse {
++            Some(ReuseOutcome::Measured { status, micros }) => (status, u128::from(micros) / 1000),
++            Some(ReuseOutcome::Failed) => {
++                if url.starts_with("http://") {
+                     tracing::warn!(
+-                        "{} failed to get the second response from {url}: {err}; HTTPS is more reliable for health checks",
+-                        node.name()
++                        "{} failed to get the second response from {url}: {}; HTTPS is more reliable for health checks",
++                        node.name(),
++                        outcome.error.as_deref().unwrap_or("request failed"),
+                     );
+                 }
+-                Err(_) => {}
++                (first_status, started.elapsed().as_millis())
+             }
+-        }
+-        let millis = started.elapsed().as_millis().min(u128::from(u16::MAX));
+-        let delay = u16::try_from(millis).unwrap_or(u16::MAX).max(1);
++            _ => (first_status, started.elapsed().as_millis()),
++        };
++        let delay = u16::try_from(millis.min(u128::from(u16::MAX)))
++            .unwrap_or(u16::MAX)
++            .max(1);
+         Ok((delay, expected.accepts(status)))
+     }
+ 
+diff --git a/crates/proto/src/registry.rs b/crates/proto/src/registry.rs
+index 375958a..67bb071 100644
+--- a/crates/proto/src/registry.rs
++++ b/crates/proto/src/registry.rs
+@@ -137,6 +137,7 @@ macro_rules! with_methods {
+             { kind: unary, fun: config_patch, name: "config.patch", exec: Serial, params: $crate::types::ConfigPatchParams, result: $crate::types::ChangeSeq, event: (), policy: None, cap: None }
+             { kind: unary, fun: config_general, name: "config.general", exec: Concurrent, params: $crate::types::Empty, result: $crate::types::GeneralState, event: (), policy: None, cap: None }
+             { kind: unary, fun: config_validate, name: "config.validate", exec: Concurrent, params: $crate::types::ConfigValidateParams, result: $crate::types::ConfigValidateResult, event: (), policy: None, cap: None }
++            { kind: unary, fun: config_protocol_catalog, name: "config.protocolCatalog", exec: Concurrent, params: $crate::types::Empty, result: $crate::types::ProtocolCatalog, event: (), policy: None, cap: None }
+             { kind: unary, fun: config_decrypt, name: "config.decrypt", exec: Concurrent, params: $crate::types::ConfigDecryptParams, result: $crate::types::TextResult, event: (), policy: None, cap: None }
+ 
+             { kind: unary, fun: profile_inspect, name: "profile.inspect", exec: Concurrent, params: $crate::types::ProfileParams, result: $crate::types::ProfileInspect, event: (), policy: None, cap: None }
+@@ -165,11 +166,13 @@ macro_rules! with_methods {
+             { kind: unary, fun: provider_side_load, name: "provider.sideLoad", exec: Concurrent, params: $crate::types::ProviderSideLoadParams, result: $crate::types::Empty, event: (), policy: None, cap: None }
+             { kind: unary, fun: provider_health_check, name: "provider.healthCheck", exec: Concurrent, params: $crate::types::ProviderNameParams, result: $crate::types::Empty, event: (), policy: None, cap: None }
+             { kind: unary, fun: rule_list, name: "rule.list", exec: Concurrent, params: $crate::types::Empty, result: $crate::types::RuleList, event: (), policy: None, cap: None }
++            { kind: unary, fun: rule_inspect, name: "rule.inspect", exec: Concurrent, params: $crate::types::RuleInspectParams, result: $crate::types::RuleInspectResult, event: (), policy: None, cap: None }
+             { kind: unary, fun: rule_set_dump, name: "ruleSet.dump", exec: Concurrent, params: $crate::types::RuleSetDumpParams, result: $crate::types::TextResult, event: (), policy: None, cap: None }
+             { kind: unary, fun: rule_set_dump_memory, name: "ruleSet.dumpMemory", exec: Concurrent, params: $crate::types::MemoryDataParams, result: $crate::types::TextResult, event: (), policy: None, cap: None }
+             { kind: unary, fun: rule_set_compile, name: "ruleSet.compile", exec: Concurrent, params: $crate::types::RuleSetCompileParams, result: $crate::types::RuleSetInfo, event: (), policy: None, cap: None }
+             { kind: unary, fun: rule_set_inspect, name: "ruleSet.inspect", exec: Concurrent, params: $crate::types::RuleSetCompileParams, result: $crate::types::RuleSetInfo, event: (), policy: None, cap: None }
+             { kind: unary, fun: geo_update, name: "geo.update", exec: Concurrent, params: $crate::types::GeoUpdateParams, result: $crate::types::Empty, event: (), policy: None, cap: None }
++            { kind: unary, fun: geo_sites, name: "geo.sites", exec: Concurrent, params: $crate::types::GeoSitesParams, result: $crate::types::GeoSiteList, event: (), policy: None, cap: None }
+ 
+             { kind: stream, fun: traffic_watch, name: "traffic.watch", exec: Inline, params: $crate::types::TrafficWatchParams, result: $crate::types::Traffic, event: $crate::types::Traffic, policy: Latest, cap: None }
+             { kind: unary, fun: traffic_reset, name: "traffic.reset", exec: Concurrent, params: $crate::types::Empty, result: $crate::types::Empty, event: (), policy: None, cap: None }
+diff --git a/crates/proto/src/types/mod.rs b/crates/proto/src/types/mod.rs
+index 3a20747..0c79d52 100644
+--- a/crates/proto/src/types/mod.rs
++++ b/crates/proto/src/types/mod.rs
+@@ -13,6 +13,7 @@ macro_rules! dto {
+ 
+ mod common;
+ mod config;
++mod introspect;
+ mod live;
+ mod mesh;
+ mod mitm;
+@@ -25,6 +26,7 @@ mod stats;
+ 
+ pub use common::*;
+ pub use config::*;
++pub use introspect::*;
+ pub use live::*;
+ pub use mesh::*;
+ pub use mitm::*;
+diff --git a/crates/rules/src/geo/dat.rs b/crates/rules/src/geo/dat.rs
+index a61311e..d767a6a 100644
+--- a/crates/rules/src/geo/dat.rs
++++ b/crates/rules/src/geo/dat.rs
+@@ -180,6 +180,72 @@ fn read_entry<R: Read + Seek>(reader: R, code: &str, limit: u64) -> Result<GeoSi
+     }
+ }
+ 
++/// Streams past every domain list and collects only the sorted, deduplicated
++/// lowercase category names from a `GeoSite.dat` archive.
++pub fn list_site_codes<R: Read + Seek>(reader: R, limit: u64) -> Result<Vec<String>, DatError> {
++    const MAX_CATEGORIES: usize = 50_000;
++    const MAX_CODE_LEN: u64 = 128;
++
++    let mut reader = BufReader::with_capacity(READ_BUFFER, reader);
++    let start = reader.stream_position().map_err(DatError::Read)?;
++    let end = reader.seek(SeekFrom::End(0)).map_err(DatError::Read)?;
++    let total = end.saturating_sub(start);
++    if total > limit {
++        return Err(DatError::Budget(BudgetExceeded {
++            limit,
++            attempted: total,
++        }));
++    }
++    reader
++        .seek(SeekFrom::Start(start))
++        .map_err(DatError::Read)?;
++    let mut position = start;
++    let mut codes = Vec::new();
++    loop {
++        let mut tag = [0u8; 1];
++        match reader.read(&mut tag) {
++            Ok(0) => break,
++            Ok(_) => {}
++            Err(err) => return Err(DatError::Read(err)),
++        }
++        if tag[0] != 10 {
++            return Err(DatError::Invalid);
++        }
++        let (length, length_bytes) = read_varint(&mut reader)?;
++        let entry_pos = position + 1 + length_bytes as u64;
++        if length > end.saturating_sub(entry_pos) {
++            return Err(DatError::Invalid);
++        }
++        position = entry_pos + length;
++        let mut inner_tag = [0u8; 1];
++        reader
++            .read_exact(&mut inner_tag)
++            .map_err(DatError::ShortRead)?;
++        if inner_tag[0] != 10 {
++            return Err(DatError::Invalid);
++        }
++        let (code_len, code_len_bytes) = read_varint(&mut reader)?;
++        if code_len == 0 || code_len > MAX_CODE_LEN || codes.len() >= MAX_CATEGORIES {
++            return Err(DatError::Invalid);
++        }
++        let prefix = 1u64
++            .checked_add(code_len_bytes as u64)
++            .and_then(|n| n.checked_add(code_len))
++            .ok_or(DatError::Invalid)?;
++        let rest = length.checked_sub(prefix).ok_or(DatError::Invalid)?;
++        let mut name = vec![0u8; check_slice_len(code_len, limit)?];
++        reader.read_exact(&mut name).map_err(DatError::ShortRead)?;
++        let code = std::str::from_utf8(&name).map_err(|_| DatError::Invalid)?;
++        codes.push(code.to_ascii_lowercase());
++        reader
++            .seek_relative(i64::try_from(rest).map_err(|_| DatError::Invalid)?)
++            .map_err(DatError::Read)?;
++    }
++    codes.sort_unstable();
++    codes.dedup();
++    Ok(codes)
++}
++
+ fn read_varint<R: Read>(reader: &mut R) -> Result<(u64, usize), DatError> {
+     let mut buf = [0u8; 10];
+     for (idx, slot) in buf.iter_mut().enumerate() {
+diff --git a/crates/rules/src/geo/mod.rs b/crates/rules/src/geo/mod.rs
+index 704110e..df11edc 100644
+--- a/crates/rules/src/geo/mod.rs
++++ b/crates/rules/src/geo/mod.rs
+@@ -17,7 +17,14 @@ use concord_common::addr::unmap;
+ use concord_common::budget::DEFAULT_GEO_LIMIT;
+ use concord_common::sync::lock;
+ 
+-pub use dat::{DatError, SiteMatcher};
++pub use dat::{DatError, SiteMatcher, list_site_codes};
++
++/// Streams category codes out of a `GeoSite.dat` file on disk without loading
++/// any domain matchers into memory.
++pub fn list_site_file(path: &Path) -> Result<Vec<String>, DatError> {
++    let file = std::fs::File::open(path).map_err(DatError::Read)?;
++    dat::list_site_codes(file, DEFAULT_GEO_LIMIT)
++}
+ pub use mmdb::AsnRecord;
+ 
+ use dat::MatchPolarity;
+diff --git a/schema/api.json b/schema/api.json
+index 6badb87..5cca610 100644
+--- a/schema/api.json
++++ b/schema/api.json
+@@ -163,6 +163,17 @@
+         "$ref": "#/$defs/ConfigValidateResult"
+       }
+     },
++    {
++      "name": "config.protocolCatalog",
++      "kind": "unary",
++      "exec": "concurrent",
++      "params": {
++        "$ref": "#/$defs/Empty"
++      },
++      "result": {
++        "$ref": "#/$defs/ProtocolCatalog"
++      }
++    },
+     {
+       "name": "config.decrypt",
+       "kind": "unary",
+@@ -428,6 +439,17 @@
+         "$ref": "#/$defs/RuleList"
+       }
+     },
++    {
++      "name": "rule.inspect",
++      "kind": "unary",
++      "exec": "concurrent",
++      "params": {
++        "$ref": "#/$defs/RuleInspectParams"
++      },
++      "result": {
++        "$ref": "#/$defs/RuleInspectResult"
++      }
++    },
+     {
+       "name": "ruleSet.dump",
+       "kind": "unary",
+@@ -483,6 +505,17 @@
+         "$ref": "#/$defs/Empty"
+       }
+     },
++    {
++      "name": "geo.sites",
++      "kind": "unary",
++      "exec": "concurrent",
++      "params": {
++        "$ref": "#/$defs/GeoSitesParams"
++      },
++      "result": {
++        "$ref": "#/$defs/GeoSiteList"
++      }
++    },
+     {
+       "name": "traffic.watch",
+       "kind": "stream",
+@@ -3219,6 +3252,85 @@
+         "message"
+       ]
+     },
++    "ProtocolCatalog": {
++      "type": "object",
++      "properties": {
++        "protocols": {
++          "type": "array",
++          "items": {
++            "$ref": "#/$defs/ProtocolSpecView"
++          }
++        }
++      },
++      "required": [
++        "protocols"
++      ]
++    },
++    "ProtocolSpecView": {
++      "type": "object",
++      "properties": {
++        "kind": {
++          "type": "string"
++        },
++        "label": {
++          "type": "string"
++        },
++        "tier": {
++          "type": "string"
++        },
++        "editableInForm": {
++          "type": "boolean"
++        },
++        "requiresServer": {
++          "type": "boolean"
++        },
++        "supportsTls": {
++          "type": "boolean"
++        },
++        "optionalTls": {
++          "type": "boolean"
++        },
++        "supportsWs": {
++          "type": "boolean"
++        },
++        "userKey": {
++          "type": [
++            "string",
++            "null"
++          ]
++        },
++        "secretKey": {
++          "type": [
++            "string",
++            "null"
++          ]
++        },
++        "sniKey": {
++          "type": [
++            "string",
++            "null"
++          ]
++        },
++        "cipherKey": {
++          "type": [
++            "string",
++            "null"
++          ]
++        },
++        "defaults": true
++      },
++      "required": [
++        "kind",
++        "label",
++        "tier",
++        "editableInForm",
++        "requiresServer",
++        "supportsTls",
++        "optionalTls",
++        "supportsWs",
++        "defaults"
++      ]
++    },
+     "ConfigDecryptParams": {
+       "type": "object",
+       "properties": {
+@@ -4295,6 +4407,115 @@
+       ],
+       "description": "One rule of the main list in force, in match order."
+     },
++    "RuleInspectParams": {
++      "type": "object",
++      "properties": {
++        "lines": {
++          "type": "array",
++          "items": {
++            "type": "string"
++          }
++        },
++        "classical": {
++          "type": "boolean",
++          "default": false
++        }
++      },
++      "required": [
++        "lines"
++      ]
++    },
++    "RuleInspectResult": {
++      "type": "object",
++      "properties": {
++        "items": {
++          "type": "array",
++          "items": {
++            "$ref": "#/$defs/InspectedRule"
++          }
++        }
++      },
++      "required": [
++        "items"
++      ]
++    },
++    "InspectedRule": {
++      "type": "object",
++      "properties": {
++        "valid": {
++          "type": "boolean"
++        },
++        "kind": {
++          "type": "string"
++        },
++        "payload": {
++          "type": "string"
++        },
++        "target": {
++          "type": "string"
++        },
++        "canonicalCondition": {
++          "type": "string"
++        },
++        "params": {
++          "type": "array",
++          "items": {
++            "type": "string"
++          }
++        },
++        "noResolve": {
++          "type": "boolean"
++        },
++        "src": {
++          "type": "boolean"
++        },
++        "extended": {
++          "type": "boolean"
++        },
++        "subscriptionSafe": {
++          "type": "boolean"
++        },
++        "geositeCodes": {
++          "type": "array",
++          "items": {
++            "type": "string"
++          }
++        },
++        "geoipCodes": {
++          "type": "array",
++          "items": {
++            "type": "string"
++          }
++        },
++        "ruleSets": {
++          "type": "array",
++          "items": {
++            "type": "string"
++          }
++        },
++        "error": {
++          "type": [
++            "string",
++            "null"
++          ]
++        }
++      },
++      "required": [
++        "valid",
++        "kind",
++        "payload",
++        "target",
++        "canonicalCondition",
++        "params",
++        "noResolve",
++        "src",
++        "extended",
++        "subscriptionSafe",
++        "geositeCodes",
++        "geoipCodes",
++        "ruleSets"
++      ]
++    },
+     "RuleSetDumpParams": {
+       "type": "object",
+       "properties": {
+@@ -4356,6 +4577,31 @@
+         "type"
+       ]
+     },
++    "GeoSitesParams": {
++      "type": "object",
++      "properties": {
++        "path": {
++          "type": [
++            "string",
++            "null"
++          ]
++        }
++      }
++    },
++    "GeoSiteList": {
++      "type": "object",
++      "properties": {
++        "codes": {
++          "type": "array",
++          "items": {
++            "type": "string"
++          }
++        }
++      },
++      "required": [
++        "codes"
++      ]
++    },
+     "TrafficWatchParams": {
+       "type": "object",
+       "properties": {

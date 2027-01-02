@@ -25,6 +25,10 @@ pub struct ReminderPanel {
 }
 impl EventEmitter<Event> for ReminderPanel {}
 impl ReminderPanel {
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        self.title.update(cx, |input, cx| input.focus(window, cx));
+    }
+
     pub fn new(
         entries: Vec<Entry>,
         initial: &str,

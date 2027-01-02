@@ -102,8 +102,8 @@ impl Panel {
         self.confirm = None;
         self.saving = false;
         self.step = match self.step {
-            Step::Report(_) => Step::Checks,
-            Step::Checks if self.batch.active => Step::Batch,
+            Step::Report(_) if self.checks.multiple() => Step::Checks,
+            Step::Checks | Step::Report(_) if self.batch.active => Step::Batch,
             Step::Retarget => {
                 self.step = Step::Batch;
                 let query = std::mem::take(&mut self.batch.original_query);
@@ -303,7 +303,7 @@ impl Panel {
                         Button::new("batch-checks")
                             .small()
                             .primary()
-                            .label("线路诊断与测速")
+                            .label("服务与诊断")
                             .disabled(count == 0)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.open_checks(this.selected_ids(), window, cx)

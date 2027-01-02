@@ -102,6 +102,28 @@ fn node_instances_keep_roots_and_linked_packages_are_manual() {
         .is_err()
     );
 }
+proptest::proptest! {
+    #[test]
+    fn bun_empty_headers_are_not_confused_with_failure_messages(
+        prefix in "[A-Za-z中文 ]{1,10}", version in 0u32..1_000_000, old in proptest::bool::ANY,
+    ) {
+        let env = Environment::fixture(Path::new("/fixture"), Path::new("/bin"));
+        let parse = |s: &str| providers::parse_bun(s, &env, Path::new("/bin/bun"));
+        let empty = if old { "(0)" } else { "(0 installed)" };
+        let header = format!("/{prefix}/global node_modules {empty}   \r\n");
+        proptest::prop_assert!(parse(&header).unwrap().items.is_empty());
+        let full = format!(
+            "/{prefix}/global node_modules (1 installed)\n└── @fixture/tool@1.2.{version}\n"
+        );
+        let batch = parse(&full).unwrap();
+        proptest::prop_assert_eq!(batch.items.len(), 1);
+        proptest::prop_assert_eq!(&batch.items[0].name, "@fixture/tool");
+        proptest::prop_assert_eq!(&batch.items[0].installed, &format!("1.2.{version}"));
+        let error = format!("error: {prefix} {empty} no packages could be read");
+        proptest::prop_assert!(parse(&error).is_err());
+    }
+}
+
 #[test]
 fn bun_global_inventory_accepts_empty_and_populated_lists_but_rejects_unknown_output() {
     let root = tempfile::tempdir().unwrap();

@@ -6,7 +6,6 @@ mod macos;
 
 use super::vault::{private_dir, write_private};
 use anyhow::{Context, Result, ensure};
-use macos::Authorization;
 use plist::{Dictionary, Value};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -98,7 +97,6 @@ fn reset(current: &mut Dictionary, old: &Dictionary, key: &str) {
 struct Owner {
     _lock: File,
     path: PathBuf,
-    auth: Authorization,
 }
 
 impl Owner {
@@ -113,7 +111,6 @@ impl Owner {
             Ok(()) => Ok(Some(Self {
                 _lock: lock,
                 path: root.join("restore.plist"),
-                auth: Authorization::new()?,
             })),
             Err(TryLockError::WouldBlock) => Ok(None),
             Err(TryLockError::Error(error)) => Err(error.into()),
@@ -125,7 +122,7 @@ impl Owner {
             return Ok(());
         }
         let journal: Journal = plist::from_file(&self.path).context("代理恢复记录损坏")?;
-        self.auth.change(Some(&journal.before), |state| {
+        macos::change(Some(&journal.before), |state| {
             journal.restore(state);
             Ok(())
         })?;
@@ -135,7 +132,7 @@ impl Owner {
 
     fn apply(&self, port: u16) -> Result<()> {
         self.recover()?;
-        self.auth.change(None, |state| {
+        macos::change(None, |state| {
             let journal = Journal::acquire(state, port)?;
             let mut bytes = Vec::new();
             plist::to_writer_binary(&mut bytes, &journal)?;

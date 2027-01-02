@@ -103,12 +103,22 @@ fn group_path(exe: &Path) -> PathBuf {
     app_bundle(exe).unwrap_or_else(|| exe.to_path_buf())
 }
 
+/// Only positive individual PIDs are valid here. A wrapping u32-to-i32
+/// conversion can make a process-group selector at the native boundary.
+fn individual_pid(pid: u32) -> Result<libc::pid_t> {
+    if pid <= 1 {
+        bail!("不能操作系统核心进程");
+    }
+    libc::pid_t::try_from(pid)
+        .map_err(|_| anyhow::anyhow!("进程编号超出系统范围，请等待监控刷新后重试"))
+}
+
 fn protect_target(row: &ProcessUsage) -> Result<()> {
     if row.members.is_empty() {
         bail!("没有可操作的进程，请等待监控刷新后重试");
     }
-    if row.members.iter().any(|p| p.pid <= 1) {
-        bail!("不能操作系统核心进程");
+    for process in &row.members {
+        individual_pid(process.pid)?;
     }
     let own_pid = std::process::id();
     let own_group = std::env::current_exe().ok().map(|exe| group_path(&exe));
@@ -189,8 +199,9 @@ fn quit(row: &ProcessUsage, processes: &[&ProcessIdentity], report: &mut Report)
         // Use the sampled, validated PID, not a bundle identifier (which may
         // refer to another installed copy). Helper bundles are not quit here:
         // the main application owns its normal shutdown and save workflow.
+        let pid = individual_pid(process.pid)?;
         let application: Option<Retained<AnyObject>> = unsafe {
-            msg_send![class!(NSRunningApplication), runningApplicationWithProcessIdentifier: process.pid as i32]
+            msg_send![class!(NSRunningApplication), runningApplicationWithProcessIdentifier: pid]
         };
         let Some(application) = application else {
             continue;
@@ -226,7 +237,8 @@ fn signal(action: Action, process: &ProcessIdentity) -> Result<()> {
         Action::ForceQuit => libc::SIGKILL,
         Action::Quit => unreachable!(),
     };
-    if unsafe { libc::kill(process.pid as i32, signal) } != 0 {
+    let pid = individual_pid(process.pid)?;
+    if unsafe { libc::kill(pid, signal) } != 0 {
         return Err(std::io::Error::last_os_error().into());
     }
     Ok(())
@@ -249,6 +261,50 @@ mod tests {
             members: vec![process],
             cpu_percent: 0.0,
             memory: 0,
+        }
+    }
+
+    use proptest::prelude::*;
+    proptest! {
+        #[test]
+        fn signal_targets_must_be_individual_processes(
+            pid in prop_oneof![Just(0u32), Just(1), Just(std::process::id()), any::<u32>()]
+        ) {
+            let target = row(ProcessIdentity {
+                pid,
+                start_time: 5,
+                exe: Some("/bin/fixture".into()),
+            });
+            prop_assert_eq!(
+                protect_target(&target).is_ok(),
+                (2..=i32::MAX as u32).contains(&pid) && pid != std::process::id()
+            );
+        }
+
+        #[test]
+        fn reused_pid_or_unknown_identity_cannot_pass_revalidation(
+            start in prop_oneof![Just(0u64), any::<u64>()], changed in any::<bool>(),
+            image in 0u8..3, group in any::<bool>(), name in "[a-zA-Z]{1,14}"
+        ) {
+            let path = PathBuf::from(format!("/Applications/{name}.app/Contents/MacOS/app"));
+            let p = ProcessIdentity {
+                pid: 100,
+                start_time: start,
+                exe: Some(path.clone()),
+            };
+            let mut target = row(p.clone());
+            if !group {
+                target.path = None;
+            }
+            let current = match image {
+                0 => None,
+                1 => Some(Path::new("/bin/other")),
+                _ => Some(path.as_path()),
+            };
+            prop_assert_eq!(
+                matches_identity(&target, &p, start ^ u64::from(changed), current),
+                start != 0 && !changed && image == 2 && group
+            );
         }
     }
 

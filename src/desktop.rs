@@ -8,6 +8,12 @@ gpui_kit::assets::icon_assets!(
     [
         AppWindow,
         Activity,
+        Radar,
+        Zap,
+        Gauge,
+        Cable,
+        Radio,
+        MapPin,
         Wallpaper,
         FolderSearch,
         FolderPlus,

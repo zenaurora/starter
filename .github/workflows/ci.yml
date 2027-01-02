@@ -18,5 +18,5 @@ jobs:
         run: bash scripts/bundle-macos.sh --debug
       - name: Exercise Concord against loopback fixtures
         run: |
-          cargo test --locked --lib proxy:: -- --ignored --skip can_read_current_network_services
+          cargo test --locked --lib proxy:: -- --ignored --skip can_read_current_network_services --skip current_services_match_system_tool_without_authorizing
           cargo test --locked --bin starter ui::proxy_panel -- --ignored

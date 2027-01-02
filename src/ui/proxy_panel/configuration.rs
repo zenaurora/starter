@@ -552,11 +552,3 @@ impl Panel {
         form.into_any_element()
     }
 }
-
-fn local_date(seconds: i64, format: &str) -> Option<String> {
-    chrono::DateTime::from_timestamp(seconds, 0).map(|date| {
-        date.with_timezone(&chrono::Local)
-            .format(format)
-            .to_string()
-    })
-}

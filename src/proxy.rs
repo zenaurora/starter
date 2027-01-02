@@ -1,11 +1,11 @@
 //! Starter's proxy interface. Only display data crosses from the worker to GPUI.
-//! Node definitions, subscription addresses and the Keychain key stay private.
+//! Node definitions, subscription addresses and the local encryption key stay private.
 //! The launcher, menu bar and panel all send the same typed commands.
 
 mod concord;
 mod diagnostics;
 mod dns;
-pub use diagnostics::{Check, Exit, Report, SERVICES, ServiceResult};
+pub use diagnostics::{Check, Exit, Report, SERVICES, ServiceResult, ServiceStatus, ServiceTest};
 pub use dns::Dns;
 mod examples;
 mod groups;
@@ -35,6 +35,8 @@ mod speed;
 pub use speed::Benchmark;
 mod subscription;
 mod system;
+mod timing;
+pub use timing::{Reuse, Timing};
 mod traffic;
 mod transfer;
 pub use system::run_helper;
@@ -87,6 +89,59 @@ pub enum Target {
     Reject,
     Selected,
     Node(String),
+    /// Domestic and private traffic goes direct. Other destinations use the
+    /// shared selector or the specified endpoint, respectively.
+    Smart,
+    SmartNode(String),
+}
+
+/// How to route a single application's traffic, independent of Mode (the
+/// engine-wide override). The persisted Target also carries its proxy exit.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AppMode {
+    #[default]
+    Smart,
+    Direct,
+    Proxy,
+}
+
+impl AppMode {
+    pub const ALL: [Self; 3] = [Self::Smart, Self::Direct, Self::Proxy];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Smart => "智能分流",
+            Self::Direct => "全部直连",
+            Self::Proxy => "全部走代理",
+        }
+    }
+
+    pub fn target(self, node: Option<String>) -> Target {
+        match self {
+            Self::Smart => node.map_or(Target::Smart, Target::SmartNode),
+            Self::Proxy => node.map_or(Target::Selected, Target::Node),
+            Self::Direct => Target::Direct,
+        }
+    }
+}
+
+impl Target {
+    pub fn app_mode(&self) -> Option<AppMode> {
+        match self {
+            Self::Smart | Self::SmartNode(_) => Some(AppMode::Smart),
+            Self::Direct => Some(AppMode::Direct),
+            Self::Selected | Self::Node(_) => Some(AppMode::Proxy),
+            // Preserve explicit blocks in previous bindings and rule sets.
+            Self::Reject => None,
+        }
+    }
+
+    pub fn fixed_id(&self) -> Option<&str> {
+        match self {
+            Self::Node(id) | Self::SmartNode(id) => Some(id),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -150,6 +205,9 @@ pub struct Preferences {
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
     pub disabled: std::collections::BTreeSet<String>,
     pub unmatched: Target,
+    /// Migrate historical defaults once, preserving later manual choices.
+    #[serde(default)]
+    pub(crate) routing_version: u8,
     pub auto_start: bool,
     #[serde(default)]
     pub menu_speed: bool,
@@ -161,14 +219,15 @@ impl Default for Preferences {
             mode: Mode::Rule,
             probe: Probe::default(),
             dns: Dns::default(),
-            port: 17890,
+            port: Self::DEFAULT_PORT,
             selected: None,
             rules: Vec::new(),
             network_rules: Vec::new(),
             rule_sets: Vec::new(),
             groups: Vec::new(),
             disabled: Default::default(),
-            unmatched: Target::Direct,
+            unmatched: Target::Smart,
+            routing_version: Self::ROUTING_VERSION,
             auto_start: false,
             menu_speed: false,
         }
@@ -176,6 +235,9 @@ impl Default for Preferences {
 }
 
 impl Preferences {
+    const DEFAULT_PORT: u16 = 7890;
+    const ROUTING_VERSION: u8 = 2;
+
     fn app_listeners(&self) -> impl Iterator<Item = (u16, &AppRule)> {
         self.rules
             .iter()
@@ -219,6 +281,8 @@ pub struct Snapshot {
     pub lan: Option<Lan>,
     pub benchmark: Option<Benchmark>,
     pub measuring: bool,
+    /// Only the as-yet unanswered service probes for this specific node.
+    pub pending_services: Option<ServiceTest>,
     pub reports: std::collections::BTreeMap<String, Report>,
     pub run: Run,
     pub prefs: Preferences,
@@ -243,8 +307,9 @@ impl Snapshot {
         match target {
             Target::Direct => "直连",
             Target::Reject => "拦截",
+            Target::Smart => "智能分流",
             Target::Selected => "当前节点",
-            Target::Node(id) => self
+            Target::Node(id) | Target::SmartNode(id) => self
                 .nodes
                 .iter()
                 .find(|n| n.id == *id)
@@ -327,6 +392,7 @@ pub enum Command {
     },
     Delete(String),
     Test(DelayTargets),
+    TestServices(ServiceTest),
     Speed(String),
     Diagnose(Vec<String>, Check),
     CancelTest,

@@ -24,7 +24,7 @@ impl Query {
         if !self.has_scope() {
             return Ok(None);
         }
-        let mut chars = self.text[5..].trim_start().chars();
+        let mut chars = self.text.trim_start()["/path".len()..].trim_start().chars();
         let quote = chars.clone().next().filter(|c| matches!(c, '"' | '\''));
         if quote.is_some() {
             chars.next();
@@ -85,6 +85,22 @@ impl Query {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    proptest::proptest! {
+        #[test]
+        fn public_query_scope_ignores_leading_unicode_space(
+            spaces in "[ \t　\u{00a0}]{0,6}", path in "[a-z设计]{1,12}",
+            term in "[0-9a-z 中]{1,20}", content in proptest::bool::ANY
+        ) {
+            let mode = if content { Mode::Content } else { Mode::Files };
+            let q = Query {
+                mode,
+                text: format!(r#"{spaces}/pAtH "/tmp/{path} x" {term}"#),
+            };
+            let parsed = Query::parse(&format!("{}{}", mode.prefix(), q.text));
+            proptest::prop_assert_eq!(q.scope(), parsed.scope());
+        }
+    }
 
     #[test]
     fn scoped_terms_preserve_spaces_and_support_absolute_home_and_relative_paths() {

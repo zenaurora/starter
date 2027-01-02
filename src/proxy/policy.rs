@@ -12,12 +12,22 @@ use std::{collections::HashSet, net::IpAddr};
 pub struct Probe {
     pub url: String,
     pub seconds: u8,
+    /// Ask Concord to time the second HEAD on the same connection. Old
+    /// profiles lack this flag and inherit the same default as a new install.
+    #[serde(default = "default_unified")]
+    pub unified: bool,
 }
+
+const fn default_unified() -> bool {
+    true
+}
+
 impl Default for Probe {
     fn default() -> Self {
         Self {
             url: "https://www.gstatic.com/generate_204".into(),
             seconds: 4,
+            unified: default_unified(),
         }
     }
 }
@@ -32,13 +42,16 @@ impl Probe {
         ensure!(
             matches!(url.scheme(), "https" | "http")
                 && url.has_host()
+                && url.port() != Some(0)
                 && url.username().is_empty()
                 && url.password().is_none()
                 && url.query().is_none()
                 && url.fragment().is_none()
                 && self.url.len() <= 1024
-                && !self.url.contains(char::is_whitespace),
-            "请使用不含账号、密码和查询参数的 HTTP 或 HTTPS 地址"
+                && !self
+                    .url
+                    .contains(|c: char| c.is_control() || c.is_whitespace()),
+            "请使用有效的 HTTP 或 HTTPS 地址，去掉账号、密码、查询参数和片段"
         );
         Ok(())
     }
@@ -62,6 +75,8 @@ pub enum Match {
     GeoSite,
     RuleSet,
     RuleSetNoResolve,
+    /// Any additional safe rule expression validated by Concord's own rule parser.
+    Custom,
 }
 
 impl Match {
@@ -97,6 +112,24 @@ impl Match {
         self.base() == Self::RuleSet
     }
 
+    pub fn from_clash(name: &str, no_resolve: bool) -> Option<Self> {
+        Some(match (name, no_resolve) {
+            ("DOMAIN", false) => Self::Domain,
+            ("DOMAIN-SUFFIX", false) => Self::Suffix,
+            ("DOMAIN-KEYWORD", false) => Self::Keyword,
+            ("PROCESS-NAME", false) => Self::Process,
+            ("DST-PORT", false) => Self::Port,
+            ("IP-CIDR" | "IP-CIDR6", false) => Self::Cidr,
+            ("IP-CIDR" | "IP-CIDR6", true) => Self::CidrNoResolve,
+            ("GEOIP", false) => Self::GeoIp,
+            ("GEOIP", true) => Self::GeoIpNoResolve,
+            ("GEOSITE", false) => Self::GeoSite,
+            ("RULE-SET", false) => Self::RuleSet,
+            ("RULE-SET", true) => Self::RuleSetNoResolve,
+            _ => return None,
+        })
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::Suffix => "域名后缀",
@@ -111,6 +144,7 @@ impl Match {
             Self::GeoSite => "GeoSite",
             Self::RuleSet => "Rule-Set",
             Self::RuleSetNoResolve => "Rule-Set · IP",
+            Self::Custom => "内核规则",
         }
     }
 
@@ -125,6 +159,7 @@ impl Match {
             Self::GeoIp | Self::GeoIpNoResolve => "选择地区或输入代码，如 CN",
             Self::GeoSite => "选择分类，如 openai",
             Self::RuleSet | Self::RuleSetNoResolve => "选择已保存的规则集",
+            Self::Custom => "DOMAIN-WILDCARD,*.example.org",
         }
     }
 }
@@ -137,10 +172,63 @@ pub struct Rule {
 }
 
 impl Rule {
+    pub(super) fn custom_value(canonical_condition: &str, params: &[String]) -> String {
+        if params.is_empty() {
+            canonical_condition.to_owned()
+        } else {
+            format!("{canonical_condition} [{}]", params.join(","))
+        }
+    }
+
+    fn custom_parts(value: &str) -> (&str, Option<&str>) {
+        if let Some(rest) = value.strip_suffix(']')
+            && let Some((cond, flags)) = rest.rsplit_once(" [")
+            && !flags.is_empty()
+            && flags
+                .split(',')
+                .all(|f| matches!(f, "no-resolve" | "src" | "extended-matching"))
+        {
+            return (cond, Some(flags));
+        }
+        (value, None)
+    }
+
     /// Validate in the editor and again at the configuration boundary. Commas
-    /// delimit Clash fields. Newlines and executable regexes are not needed.
+    /// delimit Clash fields for typed rules; `Match::Custom` carries Concord-
+    /// parsed condition expressions while keeping script/path rules blocked.
     pub fn validate(&self) -> Result<()> {
         let input = self.value.as_str();
+        if self.kind == Match::Custom {
+            ensure!(
+                !input.trim().is_empty()
+                    && input.len() <= 1024
+                    && input == input.trim()
+                    && !input.chars().any(char::is_control),
+                "请输入有效的内核规则条件"
+            );
+            let (cond, _) = Self::custom_parts(input);
+            let (rule_type, payload) = cond
+                .split_once(',')
+                .context("内核规则需要包含类型与匹配条件")?;
+            ensure!(!payload.trim().is_empty(), "内核规则缺少匹配条件");
+            let upper = rule_type.trim().to_ascii_uppercase();
+            ensure!(
+                !matches!(
+                    upper.as_str(),
+                    "SCRIPT"
+                        | "SUB-RULE"
+                        | "PROCESS-PATH"
+                        | "PROCESS-PATH-REGEX"
+                        | "PROCESS-PATH-WILDCARD"
+                        | "IN-NAME"
+                        | "REMATCH-NAME"
+                        | "URL-REGEX"
+                        | "USER-AGENT"
+                ),
+                "不支持此内核规则类型"
+            );
+            return Ok(());
+        }
         ensure!(
             !input.trim().is_empty()
                 && input.len() <= 512
@@ -179,13 +267,21 @@ impl Rule {
             Match::GeoIp | Match::GeoIpNoResolve => super::geography::check_country(input)?,
             Match::GeoSite => super::geography::check_site(input)?,
             Match::RuleSet | Match::RuleSetNoResolve => super::ruleset::check_name(input)?,
-            Match::Keyword => {}
+            Match::Keyword | Match::Custom => {}
         }
         Ok(())
     }
 
     pub(super) fn line(&self) -> Result<String> {
         self.validate()?;
+        if self.kind == Match::Custom {
+            let (cond, flags) = Self::custom_parts(&self.value);
+            let policy = super::profile::policy(&self.target);
+            return Ok(match flags {
+                Some(flags) => format!("{cond},{policy},{flags}"),
+                None => format!("{cond},{policy}"),
+            });
+        }
         let kind = match self.kind {
             Match::Suffix => "DOMAIN-SUFFIX",
             Match::Domain => "DOMAIN",
@@ -197,6 +293,7 @@ impl Rule {
             Match::GeoIp | Match::GeoIpNoResolve => "GEOIP",
             Match::GeoSite => "GEOSITE",
             Match::RuleSet | Match::RuleSetNoResolve => "RULE-SET",
+            Match::Custom => unreachable!(),
         };
         let value = match self.kind {
             Match::Domain | Match::Suffix => url::Host::parse(&self.value)?.to_string(),
@@ -393,11 +490,15 @@ impl Library {
                 );
             }
         }
-        if let Target::Node(id) = &self.prefs.unmatched {
-            ensure!(ids.contains(id.as_str()), "请先更改未匹配流量的默认出口");
+        if let Some(id) = self.prefs.unmatched.fixed_id() {
+            ensure!(ids.contains(id), "请先更改未匹配流量的默认出口");
         }
         self.prefs.ordered_groups()?;
         for rule in &self.prefs.network_rules {
+            ensure!(
+                !matches!(rule.target, Target::Smart | Target::SmartNode(_)),
+                "网络规则需要明确的出口"
+            );
             rule.validate()?;
             if let Target::Node(id) = &rule.target {
                 ensure!(
@@ -414,6 +515,70 @@ impl Library {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn probe_validation_and_group_settings_agree_at_every_timeout() -> Result<()> {
+        let (mut data, id) = crate::proxy::loopback::http_node("127.0.0.1", 9001)?;
+        let kinds = [
+            GroupKind::Select,
+            GroupKind::Fastest,
+            GroupKind::Fallback,
+            GroupKind::Balance,
+        ];
+        for (i, kind) in kinds.into_iter().enumerate() {
+            data.prefs.groups.push(Group {
+                id: format!("g-{i}"),
+                kind,
+                members: vec![id.clone()],
+                ..Default::default()
+            });
+        }
+        for invalid in [
+            "file:///tmp/test",
+            "http://example.test:0/",
+            "https://user:secret@example.test/",
+            "https://example.test/?token=fake",
+            "https://example.test/#private",
+            "https://example.test/path\n",
+            "https://example.test/path\0",
+        ] {
+            let probe = Probe {
+                url: invalid.to_owned(),
+                ..Probe::default()
+            };
+            let error = probe.validate().unwrap_err().to_string();
+            assert!(!error.contains(invalid) && !error.contains("secret"));
+        }
+        for seconds in 0..=u8::MAX {
+            for unified in [false, true] {
+                let probe = Probe {
+                    url: "https://example.test:9000/check".into(),
+                    seconds,
+                    unified,
+                };
+                let valid = probe.validate().is_ok();
+                assert_eq!(valid, (1..=8).contains(&seconds));
+                if !valid {
+                    continue;
+                }
+                data.prefs.probe = probe.clone();
+                let profile = data.profile(0)?;
+                assert_eq!(profile["unified-delay"], unified);
+                for (i, kind) in kinds.into_iter().enumerate() {
+                    let group = &profile["proxy-groups"][i + 1];
+                    assert_eq!(group["name"], format!("g-{i}"));
+                    if kind == GroupKind::Select {
+                        assert!(group.get("url").is_none() && group.get("timeout").is_none());
+                    } else {
+                        assert_eq!(group["url"], probe.url);
+                        assert_eq!(group["timeout"], u64::from(seconds) * 1000);
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     #[test]
     fn typed_rules_cannot_inject_policy_or_parse_invalid_networks() {
         for (kind, value) in [

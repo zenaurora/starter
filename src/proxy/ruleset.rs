@@ -71,15 +71,33 @@ impl Behavior {
                     .strip_suffix(",no-resolve")
                     .map_or((value, false), |s| (s, true));
                 let (kind, pattern) = raw.split_once(',').context("混合条件需要类型和匹配值")?;
-                let kind = super::plan::rule_kind(kind, suffix)
-                    .filter(|k| !k.is_set())
-                    .context("不支持此条件类型或嵌套规则集")?;
-                Rule {
-                    kind,
-                    value: pattern.into(),
-                    target: Target::Direct,
+                ensure!(!pattern.trim().is_empty(), "混合条件缺少匹配值");
+                let upper = kind.trim().to_ascii_uppercase();
+                ensure!(
+                    !matches!(
+                        upper.as_str(),
+                        "MATCH"
+                            | "RULE-SET"
+                            | "SUB-RULE"
+                            | "SCRIPT"
+                            | "PROCESS-PATH"
+                            | "PROCESS-PATH-REGEX"
+                            | "PROCESS-PATH-WILDCARD"
+                            | "IN-NAME"
+                            | "REMATCH-NAME"
+                            | "URL-REGEX"
+                            | "USER-AGENT"
+                    ),
+                    "不支持此条件类型或嵌套规则集"
+                );
+                if let Some(kind) = Match::from_clash(&upper, suffix) {
+                    Rule {
+                        kind,
+                        value: pattern.into(),
+                        target: Target::Direct,
+                    }
+                    .validate()?;
                 }
-                .validate()?;
             }
         }
         Ok(())
@@ -201,6 +219,16 @@ impl RuleSet {
     }
 
     pub(super) fn validate(&self) -> Result<()> {
+        self.validate_meta()?;
+        for (index, value) in self.entries.iter().enumerate() {
+            self.behavior
+                .validate(value)
+                .with_context(|| format!("「{}」第 {} 项错误", self.name, index + 1))?;
+        }
+        Ok(())
+    }
+
+    fn validate_meta(&self) -> Result<()> {
         check_name(&self.name)?;
         if let Some(link) = &self.address {
             public_url(link)?;
@@ -210,10 +238,34 @@ impl RuleSet {
             self.entries.len() <= 200_000 && self.bytes() <= MAX_BYTES,
             "规则集过大，最多 20 万条或 6 MiB"
         );
-        for (index, value) in self.entries.iter().enumerate() {
-            self.behavior
-                .validate(value)
-                .with_context(|| format!("「{}」第 {} 项错误", self.name, index + 1))?;
+        Ok(())
+    }
+
+    pub(super) fn validate_with_core(&self, core: &mut Core) -> Result<()> {
+        self.validate_meta()?;
+        if self.behavior != Behavior::Classical {
+            return self.validate();
+        }
+        let inspected = core.inspect_rules(&self.entries, true)?;
+        for (index, item) in inspected.iter().enumerate() {
+            ensure!(
+                item.valid && item.subscription_safe,
+                "「{}」第 {} 项不受支持或格式无效",
+                self.name,
+                index + 1
+            );
+            ensure!(
+                item.geosite_codes
+                    .iter()
+                    .all(|code| super::geography::check_site(code).is_ok())
+                    && item
+                        .geoip_codes
+                        .iter()
+                        .all(|code| super::geography::check_country(code).is_ok()),
+                "「{}」第 {} 项包含无效的地理分类",
+                self.name,
+                index + 1
+            );
         }
         Ok(())
     }
@@ -279,14 +331,33 @@ impl RuleSet {
                 text.lines().map(str::to_owned).collect()
             }
         };
-        Self::local(name, kind, entries)
+        let set = Self {
+            name: name.trim().into(),
+            behavior: kind,
+            entries: Arc::new(
+                entries
+                    .into_iter()
+                    .filter_map(|raw| {
+                        let value = raw.trim();
+                        if value.is_empty() || value.starts_with('#') {
+                            return None;
+                        }
+                        Some(value.to_owned())
+                    })
+                    .collect(),
+            ),
+            address: None,
+            updated_at: 0,
+        };
+        set.validate_with_core(core)?;
+        Ok(set)
     }
 
     pub(super) fn resolve(&mut self, core: &mut Core) -> Result<()> {
         if !self.entries.is_empty() {
-            return self.validate();
+            return self.validate_with_core(core);
         }
-        let url = public_url(self.address.as_deref().context("规则集尚未填写内容")?)?;
+        let url = public_url(self.address.as_ref().context("规则集尚未填写内容")?)?;
         let bytes = fetch::download(&url)?;
         self.entries = Self::parse(&self.name, self.behavior, &bytes, core)?.entries;
         self.updated_at = chrono::Local::now().timestamp();
@@ -306,7 +377,28 @@ impl super::profile::Library {
         check_name(name)?;
         let old = self.prefs.rule_sets.iter().position(|p| p.name == name);
         let mut next = match source {
-            SetSource::Inline(entries) => RuleSet::local(name, kind, entries)?,
+            SetSource::Inline(entries) => {
+                let set = RuleSet {
+                    name: name.into(),
+                    behavior: kind,
+                    entries: Arc::new(
+                        entries
+                            .into_iter()
+                            .filter_map(|raw| {
+                                let value = raw.trim();
+                                if value.is_empty() || value.starts_with('#') {
+                                    return None;
+                                }
+                                Some(value.to_owned())
+                            })
+                            .collect(),
+                    ),
+                    address: None,
+                    updated_at: 0,
+                };
+                set.validate_with_core(core)?;
+                set
+            }
             SetSource::File(path) => {
                 ensure!(path.is_file(), "请选择普通规则文件");
                 let mut bytes = Vec::new();

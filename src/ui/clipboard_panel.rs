@@ -24,6 +24,97 @@ fn text_page(text: &str, page: usize) -> &str {
 }
 
 impl Launcher {
+    pub(super) fn clipboard_results(&mut self) {
+        self.results = clipboard::search(&self.clipboard_entries, &self.query.text);
+        self.status = self.clipboard_error.clone().unwrap_or_else(|| {
+            format!(
+                "{} 条历史 · {} · 图片、文件、链接、文本",
+                self.clipboard_entries.len(),
+                if self.config.clipboard_history {
+                    "正在记录"
+                } else {
+                    "记录已暂停"
+                }
+            )
+        });
+    }
+
+    pub(super) fn clipboard_event(
+        &mut self,
+        event: clipboard::Event,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            clipboard::Event::Snapshot(entries) => {
+                let selected = self.results.get(self.selected).map(|c| c.id.clone());
+                self.clipboard_entries = entries;
+                self.clipboard_error = None;
+                if self.query.mode == Mode::Clipboard {
+                    self.clipboard_results();
+                    let retained =
+                        selected.and_then(|id| self.results.iter().position(|c| c.id == id));
+                    if retained.is_none() && self.active_view == ActiveView::ClipboardPreview {
+                        self.close_preview(window, cx);
+                    }
+                    self.selected = retained
+                        .unwrap_or_else(|| self.selected.min(self.results.len().saturating_sub(1)));
+                    self.scroll
+                        .scroll_to_item(self.selected, ScrollStrategy::Nearest);
+                }
+            }
+            clipboard::Event::Restored => {
+                self.clipboard_restore_pending = false;
+                self.status = "已复制，可粘贴到其他应用".into();
+                if self.clipboard_hide_after_restore {
+                    self.hide(window, cx);
+                }
+            }
+            clipboard::Event::Cleared => {
+                if let Some(settings) = &self.settings {
+                    settings.update(cx, |settings, cx| {
+                        settings.clipboard_message = Some("剪贴板历史已清空".into());
+                        cx.notify();
+                    });
+                }
+            }
+            clipboard::Event::Failed(error) => {
+                self.clipboard_restore_pending = false;
+                self.clipboard_error = Some(error.clone());
+                if self.query.mode == Mode::Clipboard {
+                    self.status = error.clone();
+                }
+                if let Some(settings) = &self.settings {
+                    settings.update(cx, |settings, cx| {
+                        settings.error = Some(error);
+                        cx.notify();
+                    });
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn restore_clipboard(&mut self, hide: bool, cx: &mut Context<Self>) {
+        if self.clipboard_restore_pending {
+            return;
+        }
+        if let Some(candidate) = self.results.get(self.selected) {
+            if self
+                .clipboard_worker
+                .try_send(clipboard::Command::Restore(candidate.id.clone()))
+                .is_ok()
+            {
+                self.clipboard_restore_pending = true;
+                self.clipboard_hide_after_restore = hide;
+                self.status = "正在恢复剪贴板…".into();
+            } else {
+                self.status = "剪贴板历史未运行，请重启后重试".into();
+            }
+            cx.notify();
+        }
+    }
+
     pub(super) fn selected_entry(&self) -> Option<&clipboard::Entry> {
         let selected = self.results.get(self.selected)?;
         self.clipboard_entries

@@ -1,0 +1,957 @@
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -1132,6 +1132,7 @@
+  "futures-util",
+  "http",
+  "http-body-util",
++ "httparse",
+  "hyper",
+  "hyper-util",
+  "md-5",
+--- a/crates/api/src/control/memory.rs
++++ b/crates/api/src/control/memory.rs
+@@ -15,6 +15,24 @@
+ }
+ 
+ impl Control {
++    pub(super) async fn engine_start_checked(&self, _: Empty) -> Result<Empty, ApiError> {
++        let ticket = self.life_ticket()?;
++        self.require_initialized()?;
++        self.engine
++            .start_checked(ticket)
++            .await
++            .map_err(core_error)?;
++        Ok(Empty {})
++    }
++
++    pub(super) async fn connection_snapshot(
++        &self,
++        _: Empty,
++    ) -> Result<ConnectionSnapshot, ApiError> {
++        self.require_initialized()?;
++        Ok(crate::watch::snapshot_of(&self.engine.connections()))
++    }
++
+     pub(super) async fn config_apply_memory(
+         &self,
+         params: MemoryApplyParams,
+--- a/crates/api/src/control.rs
++++ b/crates/api/src/control.rs
+@@ -19,6 +19,7 @@
+ mod compose;
+ mod config;
+ mod lifecycle;
++mod measurements;
+ mod memory;
+ pub(crate) mod mesh;
+ mod mitm;
+--- a/crates/api/src/watch.rs
++++ b/crates/api/src/watch.rs
+@@ -65,7 +65,7 @@
+     Subscription::new(Some(snapshot), events.boxed())
+ }
+ 
+-fn snapshot_of(records: &[Arc<ConnRecord>]) -> ConnectionSnapshot {
++pub(crate) fn snapshot_of(records: &[Arc<ConnRecord>]) -> ConnectionSnapshot {
+     ConnectionSnapshot {
+         connections: records
+             .iter()
+--- a/crates/engine/Cargo.toml
++++ b/crates/engine/Cargo.toml
+@@ -39,6 +39,7 @@
+ bytes = { workspace = true }
+ flate2 = { workspace = true }
+ http = { workspace = true }
++httparse = { workspace = true }
+ md-5 = { workspace = true }
+ rand = { workspace = true }
+ time = { workspace = true }
+--- a/crates/engine/src/engine/reconcile.rs
++++ b/crates/engine/src/engine/reconcile.rs
+@@ -185,7 +185,72 @@
+         .await
+     }
+ 
++    pub async fn start_checked(self: &Arc<Self>, ticket: LifeTicket) -> Result<(), Failure> {
++        let state = self.admitted(ticket).await?;
++        let engine = Arc::clone(self);
++        self.hand_over(async move {
++            let applied = state.as_ref().ok_or_else(|| Failure::core("no profile"))?;
++            let staged = engine.stage_listeners(applied).await?;
++            engine.start_with(&state, Some(staged)).await;
++            Ok(())
++        })
++        .await
++    }
++
++    pub(super) async fn stage_running(
++        &self,
++        applied: &Applied,
++        strict: bool,
++    ) -> Result<Option<concord_inbound::Staged>, Failure> {
++        if strict && self.is_running() {
++            self.stage_listeners(applied).await.map(Some)
++        } else {
++            Ok(None)
++        }
++    }
++
++    async fn stage_listeners(&self, applied: &Applied) -> Result<concord_inbound::Staged, Failure> {
++        self.listeners
++            .stage(
++                &self.listen_spec_of(applied),
++                applied.inbounds.listeners.clone(),
++                Arc::new(self.shared.tunnel.clone()),
++                applied.inbound_tls.clone(),
++                self.shared.proxy_tasks.tasks(),
++            )
++            .await
++            .map_err(|(port, err)| {
++                let kind = if err.kind() == std::io::ErrorKind::AddrInUse {
++                    "occupied"
++                } else {
++                    "bind"
++                };
++                Failure::config_kept(err).rejected_at(crate::error::Rejection {
++                    stage: Some(crate::compose::Stage::Load),
++                    path: Some(format!("listeners.{port}.{kind}")),
++                    ..Default::default()
++                })
++            })
++    }
++
++    pub(super) async fn commit_listeners(
++        &self,
++        applied: &Applied,
++        staged: Option<concord_inbound::Staged>,
++    ) {
++        if let Some(staged) = staged {
++            staged.commit().await;
++            self.faults.set_listeners(Vec::new());
++        } else {
++            self.hand_over_listeners(applied).await;
++        }
++    }
++
+     pub(super) async fn start_admitted(&self, state: &Option<Applied>) {
++        self.start_with(state, None).await;
++    }
++
++    async fn start_with(&self, state: &Option<Applied>, staged: Option<concord_inbound::Staged>) {
+         self.set_running(true);
+         if let Some(applied) = state.as_ref() {
+             if applied.mesh.is_some() {
+@@ -201,7 +266,11 @@
+                     .reconcile(concord_mesh::ReconcileGoal::Clear)
+                     .await;
+             }
+-            self.reconcile_listeners(applied).await;
++            if let Some(plan) = staged {
++                self.commit_listeners(applied, Some(plan)).await;
++            } else {
++                self.reconcile_listeners(applied).await;
++            }
+             self.sync_watchdog(applied);
+         }
+         self.reset_resolver_connections();
+--- a/crates/engine/src/engine/setup.rs
++++ b/crates/engine/src/engine/setup.rs
+@@ -2,6 +2,22 @@
+ use super::*;
+ use crate::accepted::GeneralPatch;
+ use crate::compose::InForce;
++
++fn check_ephemeral(built: &apply::Built, accepted: bool) -> Result<(), Failure> {
++    if !accepted
++        || !built.applied.inbounds.unbuilt.is_empty()
++        || built
++            .warnings
++            .read()
++            .iter()
++            .any(|w| matches!(w.level(), concord_config::Level::Warning))
++    {
++        return Err(Failure::config_kept(std::io::Error::other(
++            "incomplete in-memory profile",
++        )));
++    }
++    Ok(())
++}
+ 
+ /// What an apply installs, settled under the config guard.
+ struct Plan {
+@@ -219,20 +235,16 @@
+         peer_ports::refuse_own_ports(applied, &applied.general, controller)?;
+         #[cfg(any(test, feature = "test-support"))]
+         self.pause_after_setup_read().await;
+-        let (save, target, pins) = if ephemeral {
+-            // Even a fallback must leave no header for later patches or selections to update.
+-            (Save::Nothing, None, Arc::default())
+-        } else {
+-            self.saving(
++        let (save, target, pins) = self
++            .saving(
+                 &home,
+                 &mitm_term,
+                 &built,
+                 save,
+                 fallback.as_ref(),
+-                plan.accept,
++                (!ephemeral).then_some(plan.accept),
+             )
+-            .await?
+-        };
++            .await?;
+         let prepared_mitm = self
+             .mitm
+             .prepare_apply(
+@@ -262,7 +274,12 @@
+                     selections,
+                     built,
+                     prepared_mitm,
+-                    super::update::Accepting { save, target, held },
++                    super::update::Accepting {
++                        save,
++                        target,
++                        held,
++                        ephemeral,
++                    },
+                     host_credential,
+                     on_committed,
+                 )
+@@ -503,9 +520,13 @@
+         built: &apply::Built,
+         save: Option<apply::ToSave>,
+         fallback: Option<&candidate::Fallback>,
+-        accept: Accept,
++        accept: Option<Accept>,
+     ) -> Result<Saving, Failure> {
+         use crate::accepted::{Kept, Saved, Target};
++        let Some(accept) = accept else {
++            check_ephemeral(built, fallback.is_none())?;
++            return Ok((Save::Nothing, None, Arc::default()));
++        };
+         let mut header = match accept {
+             Accept::Own => {
+                 let save = save.map_or(Save::Nothing, |(text, _)| Save::Working(text));
+--- a/crates/engine/src/engine/update.rs
++++ b/crates/engine/src/engine/update.rs
+@@ -447,6 +447,7 @@
+ 
+ /// What an apply's commit saves and what its config is accepted as.
+ pub(super) struct Accepting {
++    pub(super) ephemeral: bool,
+     pub(super) save: super::Save,
+     pub(super) target: Option<crate::accepted::Target>,
+     /// A replay's hold on the target, taken before it read the header it installs.
+@@ -539,13 +540,13 @@
+                 .is_running()
+                 .then(|| self.watchdog_config_for_options(&merged_options, &applied));
+             let watchdog = self.watchdog.prepare(next_watchdog);
+-            let Accepting { save, target, held } = accepting;
++            let listeners = self.stage_running(&applied, accepting.ephemeral).await?;
+             // Held until the config is announced, so no pick is saved onto the target it replaces.
+-            let mut accepted = match held {
++            let mut accepted = match accepting.held {
+                 Some(held) => held,
+                 None => self.accepted.clone().lock_owned().await,
+             };
+-            let durable = write_save(&home, save).await?;
++            let durable = write_save(&home, accepting.save).await?;
+             let selected = if restore_selections {
+                 self.selected_file.open(&home).await
+             } else {
+@@ -572,7 +573,7 @@
+             if refuses_all {
+                 self.close_all_connections();
+             }
+-            *accepted = target;
++            *accepted = accepting.target;
+             self.watchdog.start(watchdog);
+             if let Some(line) = &host_credential {
+                 self.set_host_credential(line);
+@@ -583,7 +584,7 @@
+             self.shared
+                 .tunnel
+                 .set_status(concord_tunnel::TunnelStatus::Running);
+-            self.hand_over_listeners(applied_ref).await;
++            self.commit_listeners(applied_ref, listeners).await;
+             if let Some(settle) = on_committed.take() {
+                 settle(Outcome::Installed {
+                     general: &applied_ref.general,
+--- a/crates/engine/src/engine.rs
++++ b/crates/engine/src/engine.rs
+@@ -41,6 +41,8 @@
+ #[cfg(test)]
+ pub(crate) mod commit_tests;
+ mod connections;
++mod measurements;
++pub use measurements::Measurement;
+ #[cfg(test)]
+ mod dns_reload_tests;
+ mod events;
+--- a/crates/engine/src/lib.rs
++++ b/crates/engine/src/lib.rs
+@@ -43,6 +43,7 @@
+ pub use concord_platform::file_server::ServedDir;
+ pub use concord_platform::{CallerScope, HomeDir};
+ pub use engine::ListedProxyProvider;
++pub use engine::Measurement;
+ pub use engine::is_geox_key;
+ pub use engine::{
+     ControllerPatch, Engine, EngineConfig, GeneralPatch, Installed, Legacy, LifeTicket,
+--- a/crates/engine/src/probe/mod.rs
++++ b/crates/engine/src/probe/mod.rs
+@@ -81,7 +81,7 @@
+ }
+ 
+ pub struct Prober {
+-    env: Arc<dyn ProbeEnv>,
++    pub(crate) env: Arc<dyn ProbeEnv>,
+     slots: Arc<Semaphore>,
+     claims: Claims,
+     services: services::Registry,
+--- a/crates/inbound/src/lib.rs
++++ b/crates/inbound/src/lib.rs
+@@ -26,7 +26,7 @@
+ pub use concord_common::serve::Protocol;
+ pub use ctx::{TlsDialer, TlsFuture};
+ pub use listener::{HeldPort, ListenerId, NamedListener, ProxyAuth, Service, held_ports};
+-pub use listeners::{Bound, Listeners};
++pub use listeners::{Bound, Listeners, Staged};
+ pub use spec::{ListenSpec, parse_credential};
+ pub use transparent::{PlatformTransparent, TproxyDatagram, Transparent};
+ 
+--- a/crates/inbound/src/listeners.rs
++++ b/crates/inbound/src/listeners.rs
+@@ -28,6 +28,9 @@
+ use crate::{ListenError, ListenerKind};
+ use crate::{http, socks};
+ 
++mod transaction;
++pub use transaction::Staged;
++
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ pub struct Bound {
+     pub kind: ListenerKind,
+@@ -61,6 +64,7 @@
+ }
+ 
+ struct ListenerExit {
++    gate: Option<CancellationToken>,
+     label: String,
+     local: SocketAddr,
+     cancel: CancellationToken,
+@@ -74,6 +78,12 @@
+     ) -> JoinHandle<()> {
+         tasks.spawn(async move {
+             let _exit = self;
++            if let Some(gate) = &_exit.gate {
++                tokio::select! {
++                    _ = _exit.cancel.cancelled() => return,
++                    _ = gate.cancelled() => {}
++                }
++            }
+             run.await;
+         })
+     }
+@@ -85,6 +95,7 @@
+             label,
+             local,
+             cancel,
++            ..
+         } = self;
+         if std::thread::panicking() {
+             tracing::error!("{label} listener task panicked at {local}");
+@@ -375,7 +386,7 @@
+         drain_stops(rebinds).await;
+ 
+         for (want, key) in pending {
+-            match self.start(&want, key, tasks, &snapshot) {
++            match self.start(&want, key, tasks, &snapshot, None) {
+                 Ok(port) => {
+                     tracing::info!("{} proxy listening at: {}", want.label, port.local);
+                     running.entry(want.id.clone()).or_default().push(port);
+@@ -431,6 +442,7 @@
+         key: PortKey,
+         tasks: &Tasks,
+         snapshot: &Arc<Snapshot>,
++        gate: Option<CancellationToken>,
+     ) -> io::Result<Port> {
+         let PortKey { bind, sockets, .. } = key;
+         let transparent = if sockets.needs_transparent() {
+@@ -486,6 +498,7 @@
+             (None, _) => (None, None),
+         };
+         let exit = || ListenerExit {
++            gate: gate.clone(),
+             label: want.label.clone(),
+             local,
+             cancel: cancel.clone(),
+--- a/crates/proto/src/registry.rs
++++ b/crates/proto/src/registry.rs
+@@ -191,6 +191,8 @@
+             { kind: stream, fun: engine_state, name: "engine.state", exec: Inline, params: $crate::types::EngineStateParams, result: $crate::types::EngineStatus, event: $crate::types::EngineStatus, policy: Latest, cap: None }
+ 
+             { kind: unary, fun: engine_start, name: "engine.start", exec: Serial, params: $crate::types::Empty, result: $crate::types::Empty, event: (), policy: None, cap: None }
++            { kind: unary, fun: engine_start_checked, name: "engine.startChecked", exec: Serial, params: $crate::types::Empty, result: $crate::types::Empty, event: (), policy: None, cap: None }
++            { kind: unary, fun: connection_snapshot, name: "connection.snapshot", exec: Concurrent, params: $crate::types::Empty, result: $crate::types::ConnectionSnapshot, event: (), policy: None, cap: None }
+             { kind: unary, fun: engine_stop, name: "engine.stop", exec: Serial, params: $crate::types::Empty, result: $crate::types::Empty, event: (), policy: None, cap: None }
+             { kind: unary, fun: tun_start, name: "tun.start", exec: Serial, params: $crate::types::TunStartParams, result: $crate::types::Empty, event: (), policy: None, cap: None }
+             { kind: unary, fun: tun_stop, name: "tun.stop", exec: Serial, params: $crate::types::Empty, result: $crate::types::Empty, event: (), policy: None, cap: None }
+@@ -204,6 +206,10 @@
+ 
+             { kind: unary, fun: probe_outbound_ip, name: "probe.outboundIp", exec: Concurrent, params: $crate::types::OutboundIpParams, result: $crate::types::OutboundIp, event: (), policy: None, cap: None }
+             { kind: unary, fun: probe_services, name: "probe.services", exec: Concurrent, params: $crate::types::ServicesParams, result: $crate::types::ServiceList, event: (), policy: None, cap: None }
++            { kind: unary, fun: probe_timing, name: "probe.timing", exec: Concurrent, params: $crate::types::TimingParams, result: $crate::types::TimingReport, event: (), policy: None, cap: None }
++            { kind: unary, fun: probe_tcp, name: "probe.tcp", exec: Concurrent, params: $crate::types::TcpProbeParams, result: $crate::types::TcpReport, event: (), policy: None, cap: None }
++            { kind: unary, fun: probe_udp, name: "probe.udp", exec: Concurrent, params: $crate::types::UdpProbeParams, result: $crate::types::UdpReport, event: (), policy: None, cap: None }
++            { kind: unary, fun: probe_bandwidth, name: "probe.bandwidth", exec: Concurrent, params: $crate::types::BandwidthParams, result: $crate::types::BandwidthReport, event: (), policy: None, cap: None }
+ 
+             { kind: unary, fun: mitm_certificate, name: "mitm.certificate", exec: Concurrent, params: $crate::types::Empty, result: $crate::types::MitmCertificate, event: (), policy: None, cap: Mitm }
+             { kind: unary, fun: mitm_generate_certificate, name: "mitm.generateCertificate", exec: Concurrent, params: $crate::types::Empty, result: $crate::types::MitmCertificate, event: (), policy: None, cap: Mitm }
+--- a/crates/proto/src/types/probe.rs
++++ b/crates/proto/src/types/probe.rs
+@@ -6,6 +6,49 @@
+ use super::{Json, MitmIssue, MitmLineEntry};
+ 
+ dto! {
++    pub struct TimingParams {
++        pub proxy: String,
++        pub url: String,
++        pub unified: bool,
++        pub timeout: u64,
++    }
++    pub struct TimingReport {
++        /// Disjoint intervals in microseconds, including the failed interval.
++        pub phases: Vec<(String, u64)>,
++        pub status: Option<u16>,
++        pub failed: Option<String>,
++        pub timed_out: bool,
++        pub reuse: Option<String>,
++        pub reuse_status: Option<u16>,
++        pub reuse_micros: Option<u64>,
++    }
++    pub struct TcpProbeParams {
++        pub proxy: String,
++        pub timeout: u64,
++    }
++    pub struct TcpReport {
++        /// Milliseconds. Absent when the phase was skipped, -1 on failure.
++        pub dns: Option<i64>,
++        pub connect: Option<i64>,
++    }
++    pub struct UdpProbeParams {
++        pub proxy: String,
++        pub server: String,
++        pub timeout: u64,
++    }
++    pub struct UdpReport {
++        pub millis: u64,
++    }
++    pub struct BandwidthParams {
++        pub proxy: String,
++        pub origin: String,
++    }
++    pub struct BandwidthReport {
++        /// Bytes per second.
++        pub up: u64,
++        pub down: u64,
++    }
++
+     pub struct OutboundIpParams {
+         pub proxy: String,
+         pub urls: Vec<String>,
+--- a/crates/proxy/src/node.rs
++++ b/crates/proxy/src/node.rs
+@@ -142,7 +142,7 @@
+             inner.admits(via)?;
+             return cx.env.nodes.dial_via(via, &inner, server).await;
+         }
+-        let proxy_cx = DialCx::new(cx.env, Initiator::Proxy, cx.deadline);
++        let proxy_cx = DialCx::new(cx.env, Initiator::Proxy, cx.deadline).with_trace(cx.trace());
+         let stream = dial_stream(&proxy_cx, server, self.version, &self.sock_opts(cx.env)).await?;
+         cx.mark(ConnStep::Connected);
+         Ok(stream)
+--- a/crates/tunnel/src/dns_upstream.rs
++++ b/crates/tunnel/src/dns_upstream.rs
+@@ -189,7 +189,7 @@
+ 
+     async fn bind_udp(&self, via: &str, target: &Address) -> io::Result<Arc<dyn PacketSession>> {
+         let (held, own) = self.own(via, target, None)?;
+-        tcp::associate_inner(&held.inner, &held.runtime, own).await
++        tcp::associate_inner(Some(&held.inner), &held.runtime, own).await
+     }
+ }
+ 
+--- a/crates/tunnel/src/runtime.rs
++++ b/crates/tunnel/src/runtime.rs
+@@ -428,6 +428,27 @@
+         &self.inner.table
+     }
+ 
++    /// Host diagnostics use the ordinary pinned dialer without registering a
++    /// user connection. Keep the partial trace even if a dial times out.
++    pub async fn dial_measured(
++        &self,
++        target: &Address,
++        proxy: &str,
++        timing: &mut concord_common::ConnTiming,
++        deadline: tokio::time::Instant,
++    ) -> io::Result<BoxStream> {
++        let runtime = self.inner.own_runtime()?;
++        let own = Self::own(&runtime, target, Some(proxy));
++        let mut flow = own.flow(concord_common::Network::Tcp, &runtime)?;
++        let dial = tcp::dial_traced(&self.inner, &runtime, &mut flow, &own.live);
++        let result = tokio::time::timeout_at(deadline, dial).await;
++        *timing = flow.timing;
++        let (stream, _, _) = result
++            .map_err(|_| io::ErrorKind::TimedOut)?
++            .map_err(|err| err.error)?;
++        Ok(stream)
++    }
++
+     pub async fn dial_inner(&self, target: &Address, proxy: Option<&str>) -> io::Result<BoxStream> {
+         let runtime = self.inner.own_runtime()?;
+         let own = Self::own(&runtime, target, proxy);
+@@ -458,13 +479,28 @@
+         decision.reuse_key(&runtime, &flow)
+     }
+ 
++    /// A pinned probe uses ordinary packet routing but does not enter the ledger.
++    pub async fn associate_measured(
++        &self,
++        target: &Address,
++        proxy: &str,
++    ) -> io::Result<Arc<dyn PacketSession>> {
++        let runtime = self.inner.own_runtime()?;
++        tcp::associate_inner(None, &runtime, Self::own(&runtime, target, Some(proxy))).await
++    }
++
+     pub async fn associate_inner(
+         &self,
+         target: &Address,
+         proxy: Option<&str>,
+     ) -> io::Result<Arc<dyn PacketSession>> {
+         let runtime = self.inner.own_runtime()?;
+-        tcp::associate_inner(&self.inner, &runtime, Self::own(&runtime, target, proxy)).await
++        tcp::associate_inner(
++            Some(&self.inner),
++            &runtime,
++            Self::own(&runtime, target, proxy),
++        )
++        .await
+     }
+ 
+     fn own<'a>(runtime: &Runtime, target: &'a Address, proxy: Option<&'a str>) -> tcp::Own<'a> {
+--- a/crates/tunnel/src/tcp.rs
++++ b/crates/tunnel/src/tcp.rs
+@@ -460,11 +460,16 @@
+     runtime: &Arc<Runtime>,
+     own: Own<'_>,
+ ) -> io::Result<(BoxStream, Box<[Arc<str>]>)> {
+-    let (stream, decision, _) = dial_own(inner, runtime, own).await?;
++    let (remote, decision, flow) = dial_own(inner, runtime, own).await?;
++    let registration = inner
++        .table
++        .register(record_of(&flow, &decision, &remote), 0);
++    let stream = Box::new(MeteredStream::new(remote, registration));
+     Ok((stream, decision.chain))
+ }
+ 
+-/// As `dial_inner`, with the connection's [Decision::reuse_key].
++/// Probe traffic is not an application connection. Keep the route identity
++/// without registering a connection or charging the user traffic ledger.
+ pub(crate) async fn dial_probe(
+     inner: &Arc<Inner>,
+     runtime: &Arc<Runtime>,
+@@ -508,16 +513,13 @@
+         .await
+         .map_err(|failed| failed.error)?;
+     tracing::info!("{}", decision.match_text(&flow, &own.live));
+-    let registration = inner
+-        .table
+-        .register(record_of(&flow, &decision, &remote), 0);
+-    let stream = Box::new(MeteredStream::new(remote, registration));
+-    Ok((stream, decision, flow))
+-}
+-
+-/// A UDP session the core uses itself, with the same bookkeeping as `dial_inner`.
++    Ok((remote, decision, flow))
++}
++
++/// Ordinary internal UDP sessions are metered. Explicit host measurements
++/// omit the meter but use the same outbound and destination permissions.
+ pub(crate) async fn associate_inner(
+-    inner: &Arc<Inner>,
++    meter: Option<&Arc<Inner>>,
+     runtime: &Arc<Runtime>,
+     own: Own<'_>,
+ ) -> io::Result<Arc<dyn PacketSession>> {
+@@ -540,9 +542,12 @@
+         Err(_) => return Err(io::Error::from(io::ErrorKind::TimedOut)),
+     };
+     flow.timing.mark(ConnStep::DialEnd);
+-    let destination = server_host(&decision.leaf.info().addr);
+-    let record = new_record(&flow, &decision, destination, sent.addr.ip());
+-    let registration = inner.table.register(record, 0);
++    let registration = meter.map(|inner| {
++        let destination = server_host(&decision.leaf.info().addr);
++        inner
++            .table
++            .register(new_record(&flow, &decision, destination, sent.addr.ip()), 0)
++    });
+     Ok(Arc::new(MeteredSession {
+         inner: session,
+         registration,
+@@ -552,7 +557,7 @@
+ 
+ struct MeteredSession {
+     inner: Arc<dyn PacketSession>,
+-    registration: Registration,
++    registration: Option<Registration>,
+     /// Sends to the original target must keep the address and exit permission chosen together.
+     aimed: (Address, UdpTarget<Address>),
+ }
+@@ -576,16 +581,20 @@
+         } else {
+             self.inner.poll_send_with(cx, ticket, pkt, &target.addr)
+         });
+-        if sent.is_ok() {
+-            self.registration.tracked().uploaded(bytes);
++        if sent.is_ok()
++            && let Some(registration) = &self.registration
++        {
++            registration.tracked().uploaded(bytes);
+         }
+         Poll::Ready(sent)
+     }
+ 
+     fn poll_recv(&self, cx: &mut Context<'_>, buf: &mut PacketBuf) -> Poll<io::Result<Address>> {
+         let received = ready!(self.inner.poll_recv(cx, buf));
+-        if received.is_ok() {
+-            self.registration.tracked().downloaded(buf.len() as u64);
++        if received.is_ok()
++            && let Some(registration) = &self.registration
++        {
++            registration.tracked().downloaded(buf.len() as u64);
+         }
+         Poll::Ready(received)
+     }
+@@ -894,7 +903,7 @@
+             ));
+             let session = MeteredSession {
+                 inner: Arc::new(Kept::default()),
+-                registration: table.register(record, 0),
++                registration: Some(table.register(record, 0)),
+                 aimed: (
+                     aimed.clone(),
+                     UdpTarget {
+--- a/crates/tunnel/src/udp/tests/lifecycle.rs
++++ b/crates/tunnel/src/udp/tests/lifecycle.rs
+@@ -244,7 +244,7 @@
+         live: LiveOptions::default(),
+         lookup: None,
+     };
+-    let session = crate::tcp::associate_inner(&inner, &runtime, own)
++    let session = crate::tcp::associate_inner(Some(&inner), &runtime, own)
+         .await
+         .unwrap();
+     let mut pkt = PacketBuf::from_slice(b"dns");
+@@ -620,7 +620,7 @@
+         live: LiveOptions::default(),
+         lookup: None,
+     };
+-    let session = crate::tcp::associate_inner(&inner, &runtime, own)
++    let session = crate::tcp::associate_inner(Some(&inner), &runtime, own)
+         .await
+         .unwrap();
+     let records = inner.table.snapshot();
+--- a/schema/api.json
++++ b/schema/api.json
+@@ -724,6 +724,28 @@
+       }
+     },
+     {
++      "name": "engine.startChecked",
++      "kind": "unary",
++      "exec": "serial",
++      "params": {
++        "$ref": "#/$defs/Empty"
++      },
++      "result": {
++        "$ref": "#/$defs/Empty"
++      }
++    },
++    {
++      "name": "connection.snapshot",
++      "kind": "unary",
++      "exec": "concurrent",
++      "params": {
++        "$ref": "#/$defs/Empty"
++      },
++      "result": {
++        "$ref": "#/$defs/ConnectionSnapshot"
++      }
++    },
++    {
+       "name": "engine.stop",
+       "kind": "unary",
+       "exec": "serial",
+@@ -848,6 +870,50 @@
+       },
+       "result": {
+         "$ref": "#/$defs/ServiceList"
++      }
++    },
++    {
++      "name": "probe.timing",
++      "kind": "unary",
++      "exec": "concurrent",
++      "params": {
++        "$ref": "#/$defs/TimingParams"
++      },
++      "result": {
++        "$ref": "#/$defs/TimingReport"
++      }
++    },
++    {
++      "name": "probe.tcp",
++      "kind": "unary",
++      "exec": "concurrent",
++      "params": {
++        "$ref": "#/$defs/TcpProbeParams"
++      },
++      "result": {
++        "$ref": "#/$defs/TcpReport"
++      }
++    },
++    {
++      "name": "probe.udp",
++      "kind": "unary",
++      "exec": "concurrent",
++      "params": {
++        "$ref": "#/$defs/UdpProbeParams"
++      },
++      "result": {
++        "$ref": "#/$defs/UdpReport"
++      }
++    },
++    {
++      "name": "probe.bandwidth",
++      "kind": "unary",
++      "exec": "concurrent",
++      "params": {
++        "$ref": "#/$defs/BandwidthParams"
++      },
++      "result": {
++        "$ref": "#/$defs/BandwidthReport"
+       }
+     },
+     {
+@@ -6316,6 +6382,206 @@
+         "version"
+       ]
+     },
++    "TimingParams": {
++      "type": "object",
++      "properties": {
++        "proxy": {
++          "type": "string"
++        },
++        "url": {
++          "type": "string"
++        },
++        "unified": {
++          "type": "boolean"
++        },
++        "timeout": {
++          "type": "integer",
++          "format": "uint64",
++          "minimum": 0
++        }
++      },
++      "required": [
++        "proxy",
++        "url",
++        "unified",
++        "timeout"
++      ]
++    },
++    "TimingReport": {
++      "type": "object",
++      "properties": {
++        "phases": {
++          "type": "array",
++          "items": {
++            "type": "array",
++            "prefixItems": [
++              {
++                "type": "string"
++              },
++              {
++                "type": "integer",
++                "format": "uint64",
++                "minimum": 0
++              }
++            ],
++            "minItems": 2,
++            "maxItems": 2
++          },
++          "description": "Disjoint intervals in microseconds, including the failed interval."
++        },
++        "status": {
++          "type": [
++            "integer",
++            "null"
++          ],
++          "format": "uint16",
++          "minimum": 0,
++          "maximum": 65535
++        },
++        "failed": {
++          "type": [
++            "string",
++            "null"
++          ]
++        },
++        "timedOut": {
++          "type": "boolean"
++        },
++        "reuse": {
++          "type": [
++            "string",
++            "null"
++          ]
++        },
++        "reuseStatus": {
++          "type": [
++            "integer",
++            "null"
++          ],
++          "format": "uint16",
++          "minimum": 0,
++          "maximum": 65535
++        },
++        "reuseMicros": {
++          "type": [
++            "integer",
++            "null"
++          ],
++          "format": "uint64",
++          "minimum": 0
++        }
++      },
++      "required": [
++        "phases",
++        "timedOut"
++      ]
++    },
++    "TcpProbeParams": {
++      "type": "object",
++      "properties": {
++        "proxy": {
++          "type": "string"
++        },
++        "timeout": {
++          "type": "integer",
++          "format": "uint64",
++          "minimum": 0
++        }
++      },
++      "required": [
++        "proxy",
++        "timeout"
++      ]
++    },
++    "TcpReport": {
++      "type": "object",
++      "properties": {
++        "dns": {
++          "type": [
++            "integer",
++            "null"
++          ],
++          "format": "int64",
++          "description": "Milliseconds. Absent when the phase was skipped, -1 on failure."
++        },
++        "connect": {
++          "type": [
++            "integer",
++            "null"
++          ],
++          "format": "int64"
++        }
++      }
++    },
++    "UdpProbeParams": {
++      "type": "object",
++      "properties": {
++        "proxy": {
++          "type": "string"
++        },
++        "server": {
++          "type": "string"
++        },
++        "timeout": {
++          "type": "integer",
++          "format": "uint64",
++          "minimum": 0
++        }
++      },
++      "required": [
++        "proxy",
++        "server",
++        "timeout"
++      ]
++    },
++    "UdpReport": {
++      "type": "object",
++      "properties": {
++        "millis": {
++          "type": "integer",
++          "format": "uint64",
++          "minimum": 0
++        }
++      },
++      "required": [
++        "millis"
++      ]
++    },
++    "BandwidthParams": {
++      "type": "object",
++      "properties": {
++        "proxy": {
++          "type": "string"
++        },
++        "origin": {
++          "type": "string"
++        }
++      },
++      "required": [
++        "proxy",
++        "origin"
++      ]
++    },
++    "BandwidthReport": {
++      "type": "object",
++      "properties": {
++        "up": {
++          "type": "integer",
++          "format": "uint64",
++          "minimum": 0,
++          "description": "Bytes per second."
++        },
++        "down": {
++          "type": "integer",
++          "format": "uint64",
++          "minimum": 0
++        }
++      },
++      "required": [
++        "up",
++        "down"
++      ]
++    },
+     "MitmCertificate": {
+       "type": "object",
+       "properties": {

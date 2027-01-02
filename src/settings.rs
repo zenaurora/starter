@@ -33,7 +33,7 @@ pub enum Event {
     SetWallpaper(PathBuf),
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tab {
     General,
     Startup,
@@ -96,6 +96,12 @@ impl Settings {
 
     pub fn show_updates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.tab = Tab::Updates;
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    pub fn show_clipboard(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.tab = Tab::Clipboard;
         window.focus(&self.focus, cx);
         cx.notify();
     }
@@ -176,20 +182,28 @@ impl Settings {
         let result = self.values(cx);
         match result {
             Ok(config) => cx.emit(Event::Save(Box::new(config))),
-            Err(error) => {
+            Err((tab, error)) => {
+                self.tab = tab;
+                self.content_scroll.set_offset(Point::default());
                 self.error = Some(format!("{error:#}"));
                 cx.notify();
             }
         }
     }
 
-    fn values(&self, cx: &App) -> anyhow::Result<Config> {
+    fn values(&self, cx: &App) -> Result<Config, (Tab, anyhow::Error)> {
         let mut config = self.draft.clone();
         if let Some(gallery) = &self.gallery {
-            gallery.values(&mut config.wallpaper, cx)?;
+            gallery
+                .values(&mut config.wallpaper, cx)
+                .map_err(|e| (Tab::Wallpapers, e))?;
         }
-        config.launcher_hotkey = self.launcher.read(cx).value(cx)?;
-        if let Some(shortcut) = self.pending_shortcut(cx)? {
+        config.launcher_hotkey = self
+            .launcher
+            .read(cx)
+            .value(cx)
+            .map_err(|e| (Tab::General, e))?;
+        if let Some(shortcut) = self.pending_shortcut(cx).map_err(|e| (Tab::General, e))? {
             if let Some(i) = self.editing_shortcut {
                 config.shortcuts[i] = shortcut;
             } else {
@@ -199,13 +213,17 @@ impl Settings {
         let rule = self.rule.read(cx).value();
         let app = self.rule_app.read(cx).value();
         if !rule.trim().is_empty() || !app.trim().is_empty() {
-            let rule = opening::normalize_rule(&rule)?;
-            anyhow::ensure!(!app.trim().is_empty(), "请选择打开应用");
+            let rule = opening::normalize_rule(&rule).map_err(|e| (Tab::Opening, e))?;
+            if app.trim().is_empty() {
+                return Err((Tab::Opening, anyhow::anyhow!("请选择打开应用")));
+            }
             config.open_with.insert(rule, app.trim().to_string());
         }
-        hotkeys::bindings(&config)?;
+        hotkeys::bindings(&config).map_err(|e| (Tab::General, e))?;
         config.monospace_font = self.font.read(cx).value().trim().to_string();
-        anyhow::ensure!(!config.monospace_font.is_empty(), "请填写等宽字体名称");
+        if config.monospace_font.is_empty() {
+            return Err((Tab::Appearance, anyhow::anyhow!("请填写等宽字体名称")));
+        }
         config.search_roots = self
             .roots
             .read(cx)
@@ -216,11 +234,12 @@ impl Settings {
             .map(PathBuf::from)
             .collect();
         for root in &config.search_roots {
-            anyhow::ensure!(
-                expand_home(root).is_dir(),
-                "搜索目录不存在：{}",
-                root.display()
-            );
+            if !expand_home(root).is_dir() {
+                return Err((
+                    Tab::Search,
+                    anyhow::anyhow!("搜索目录不存在：{}", root.display()),
+                ));
+            }
         }
         Ok(config)
     }
@@ -1323,10 +1342,10 @@ impl Render for Settings {
                             .w(px(158.))
                             .bg(theme.muted)
                             .flex_shrink_0()
-                            .p_3()
+                            .p_2p5()
                             .flex()
                             .flex_col()
-                            .gap_2()
+                            .gap_1()
                             .border_r_1()
                             .border_color(theme.border)
                             .children(tabs.map(|(tab, icon, label)| {
@@ -1339,7 +1358,9 @@ impl Render for Settings {
                                     .justify_start()
                                     .h(px(32.))
                                     .when(self.tab == tab, |b| {
-                                        b.bg(theme.background).text_color(theme.primary)
+                                        b.bg(theme.background)
+                                            .text_color(theme.primary)
+                                            .font_weight(FontWeight::MEDIUM)
                                     })
                                     .on_click(cx.listener(move |this, _, window, cx| {
                                         if tab == Tab::Wallpapers {
@@ -1354,6 +1375,7 @@ impl Render for Settings {
                                         cx.notify();
                                     }))
                             }))
+                            .child(div().h(px(1.)).my_1().mx_1().bg(theme.border.opacity(0.7)))
                             .child(
                                 Button::new("settings-proxy")
                                     .icon(IconName::Globe)
@@ -1434,17 +1456,15 @@ impl Render for Settings {
                         div()
                             .flex()
                             .gap_2()
-                            .when(self.tab == Tab::General, |row| {
-                                row.child(
-                                    div()
-                                        .flex()
-                                        .items_center()
-                                        .mr_2()
-                                        .text_size(px(11.))
-                                        .text_color(theme.muted_foreground)
-                                        .child("保存后生效"),
-                                )
-                            })
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .mr_2()
+                                    .text_size(px(11.))
+                                    .text_color(theme.muted_foreground)
+                                    .child("保存后生效"),
+                            )
                             .child(
                                 Button::new("cancel")
                                     .label("取消")
@@ -1773,6 +1793,27 @@ mod tests {
                 assert_eq!(
                     this.values(cx).unwrap().shortcuts[0].applications,
                     vec!["/Applications/ChatGPT.app"]
+                );
+            });
+        })
+        .unwrap();
+    }
+
+    #[gpui::test]
+    fn save_validation_error_jumps_to_offending_tab(cx: &mut TestAppContext) {
+        let (handle, settings) = fixture(cx);
+        cx.update_window(handle.into(), |_, window, cx| {
+            settings.update(cx, |this, cx| {
+                this.roots.update(cx, |input, cx| {
+                    input.set_value("/nonexistent-starter-search-dir-xyz", window, cx)
+                });
+                this.tab = Tab::Appearance;
+                this.save(cx);
+                assert_eq!(this.tab, Tab::Search);
+                assert!(
+                    this.error
+                        .as_deref()
+                        .is_some_and(|e| e.contains("搜索目录不存在"))
                 );
             });
         })

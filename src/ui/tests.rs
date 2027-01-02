@@ -1,3 +1,4 @@
+pub(super) use super::preview::monitor_snapshot;
 use super::*;
 use core::prelude::v1::test;
 use gpui::InputEvent;
@@ -6,105 +7,7 @@ use gpui_kit::test::TestWindowExt;
 
 pub(super) fn fixture(cx: &mut TestAppContext) -> (WindowHandle<Root>, Entity<Launcher>) {
     crate::ui_test::window(cx, size(px(720.), px(560.)), |window, cx| {
-        cx.new(|cx| {
-            let input = cx.new(|cx| InputState::new(window, cx));
-            input.update(cx, |input, cx| input.focus(window, cx));
-            let config = Config {
-                auto_check_updates: false,
-                ..Config::default()
-            };
-            appearance::apply(config.theme, &config, window, cx);
-            let (worker, _) = async_channel::unbounded();
-            let (reminder_worker, _) = async_channel::unbounded();
-            let (clipboard_worker, _) = async_channel::unbounded();
-            let results = (0..3)
-                .map(|i| Candidate {
-                    id: format!("file-{i}"),
-                    title: format!("File {i}"),
-                    detail: String::new(),
-                    path: PathBuf::from(format!("/file-{i}")),
-                    kind: Kind::File,
-                    aliases: Vec::new(),
-                })
-                .collect();
-            Launcher {
-                input,
-                settings: None,
-                settings_subscription: None,
-                settings_return_view: None,
-                workbench: None,
-                proxy: Default::default(),
-                active_view: ActiveView::Launcher,
-                workbench_subscription: None,
-                software_panel: None,
-                software_inventory: Default::default(),
-                software_subscription: None,
-                error_dialog: None,
-                error_dialog_subscription: None,
-                icons: Icons::new().0,
-                home_display: dirs::home_dir()
-                    .map(|path| path.display().to_string())
-                    .unwrap_or_default(),
-                config,
-                config_path: std::env::temp_dir().join("starter-ui-test-config.toml"),
-                wallpaper_timer: None,
-                shell: None,
-                history: History::empty(std::env::temp_dir().join("starter-ui-test-history.json")),
-                catalog: Catalog::default(),
-                clipboard_entries: vec![],
-                clipboard_root: std::env::temp_dir().join("starter-ui-test-clipboard"),
-                clipboard_preview: Default::default(),
-                clipboard_worker,
-                clipboard_restore_pending: false,
-                clipboard_hide_after_restore: false,
-                clipboard_error: None,
-                uninstall_targets: vec![],
-                uninstall_confirmation: None,
-                uninstall_busy: false,
-                uninstall_task: None,
-                uninstall_task_subscription: None,
-                power_confirmation: None,
-                power_busy: false,
-                reminder_entries: vec![],
-                reminder_worker,
-                reminder_panel: None,
-                reminder_subscription: None,
-                reminder_draft: None,
-                reminder_pending: false,
-                reminder_feedback: None,
-                notification_warning: None,
-                dashboard: Default::default(),
-                monitor_snapshot: None,
-                monitor_ranked: Arc::from([]),
-                monitor_worker: None,
-                monitor_sampling: false,
-                monitor_sort: monitor::Sort::default(),
-                monitor_selected: None,
-                monitor_scroll: UniformListScrollHandle::new(),
-                monitor_actions: None,
-                dialog_focus: cx.focus_handle(),
-                candidates: Vec::new(),
-                results,
-                selected: 0,
-                query: Query::parse(""),
-                generation: 0,
-                catalog_generation: 0,
-                worker,
-                cancelled: Arc::new(AtomicBool::new(false)),
-                scroll: UniformListScrollHandle::new(),
-                status: String::new(),
-                visible: true,
-                activation_generation: 0,
-                searching: false,
-                choosing_scope: false,
-                file_cache_timer: None,
-                update_status: UpdateStatus::Idle,
-                update_release: None,
-                update_cancelled: Arc::new(AtomicBool::new(false)),
-                _subscriptions: vec![Launcher::observe_activation(window, cx)],
-                _tasks: Vec::new(),
-            }
-        })
+        cx.new(|cx| preview::fixture(window, cx))
     })
 }
 
@@ -454,40 +357,55 @@ fn repeated_completed_operations_do_not_accumulate_task_handles(cx: &mut TestApp
 #[gpui::test]
 fn late_app_scan_leaves_an_in_flight_file_search_untouched(cx: &mut TestAppContext) {
     let (handle, launcher) = fixture(cx);
-    // Reproduce the race: showing the window queues an application scan, then the
-    // user immediately starts a file search that is still streaming when the scan
-    // lands. The late scan must not disturb the running one.
     cx.update_window(handle.into(), |_, _, cx| {
         launcher.update(cx, |this, cx| {
-            this.query = Query::parse("/f report");
-            this.generation = 7;
-            this.searching = true;
-            this.results = vec![Candidate {
-                id: "/report.txt".into(),
-                title: "report.txt".into(),
-                detail: String::new(),
-                path: PathBuf::from("/report.txt"),
-                kind: Kind::File,
-                aliases: Vec::new(),
-            }];
-            let generation = this.catalog_generation;
-            this.worker_event(
-                worker::Event::Apps {
-                    generation,
-                    catalog: Catalog::default(),
-                    uninstall_targets: vec![],
-                },
-                cx,
-            );
-            assert_eq!(
-                this.generation, 7,
-                "must not cancel the running disk search"
-            );
-            assert!(
-                this.searching,
-                "the file search must still be marked running"
-            );
-            assert_eq!(this.results.len(), 1, "streamed hits must survive");
+            for mode in [Mode::Files, Mode::Content] {
+                for generation in [0, 7, u64::MAX] {
+                    for count in 0usize..=3 {
+                        for stale in [false, true] {
+                            this.query = Query {
+                                mode,
+                                text: "report".into(),
+                            };
+                            this.generation = generation;
+                            this.catalog_generation = generation;
+                            this.selected = count.saturating_sub(1usize);
+                            this.searching = true;
+                            this.status = "in progress".into();
+                            this.cancelled = Arc::default();
+                            let token = this.cancelled.clone();
+                            let initial = this.results.clone();
+                            this.results.truncate(count);
+                            this.worker_event(
+                                worker::Event::Apps {
+                                    generation: generation.wrapping_add(u64::from(stale)),
+                                    catalog: Catalog::default(),
+                                    uninstall_targets: vec![],
+                                },
+                                cx,
+                            );
+                            this.worker_event(
+                                worker::Event::Done {
+                                    generation: generation.wrapping_sub(1),
+                                    status: "stale".into(),
+                                },
+                                cx,
+                            );
+                            assert!(this.searching && !token.load(Ordering::Relaxed));
+                            assert_eq!(this.generation, generation);
+                            assert_eq!(this.status, "in progress");
+                            assert_eq!(this.selected, count.saturating_sub(1));
+                            assert!(
+                                this.results
+                                    .iter()
+                                    .map(|x| &x.id)
+                                    .eq(initial.iter().take(count).map(|x| &x.id))
+                            );
+                            this.results = initial;
+                        }
+                    }
+                }
+            }
         })
     })
     .unwrap();
@@ -822,18 +740,29 @@ fn mode_navigation_fits_the_launcher_width(cx: &mut TestAppContext) {
     let (handle, _) = fixture(cx);
     cx.run_until_parked();
     cx.update_window(handle.into(), |_, window, _| {
-        let mut previous_end = px(0.);
+        let mut previous_header_end = px(0.);
         for id in [
-            "全部",
-            "文件",
-            "内容",
-            "剪贴板",
-            "卸载",
-            "系统",
-            "提醒",
-            "监控",
             "代理",
+            "workbench",
+            "software-updates",
+            "reminder-badge",
+            "settings",
         ] {
+            let button = window.find(id);
+            let bounds = button.bounds();
+            assert!(button.visible());
+            assert!(
+                bounds.origin.x >= previous_header_end,
+                "{id} overlaps the preceding header action"
+            );
+            previous_header_end = bounds.origin.x + bounds.size.width;
+            assert!(
+                previous_header_end <= px(720.),
+                "{id} exceeds the launcher header width"
+            );
+        }
+        let mut previous_end = px(0.);
+        for id in ["全部", "文件", "内容", "剪贴板", "卸载", "系统", "监控"] {
             let button = window.find(id);
             let bounds = button.bounds();
             assert!(button.visible());
@@ -895,43 +824,6 @@ fn monitor_filters_sorts_and_samples_only_while_its_panel_is_open(cx: &mut TestA
         Mode::Apps
     );
     assert!(!receiver.try_recv().unwrap());
-}
-
-pub(super) fn monitor_snapshot() -> monitor::Snapshot {
-    monitor::Snapshot {
-        sampled_at: std::time::Instant::now(),
-        cpu_percent: 25.,
-        memory_used: 4 << 30,
-        memory_total: 16 << 30,
-        disk_used: 100 << 30,
-        disk_total: 500 << 30,
-        metrics: monitor::Metrics::default(),
-        processes: [
-            ("Alpha", 30., 100 << 20),
-            ("Beta", 20., 300 << 20),
-            ("Gamma", 10., 200 << 20),
-        ]
-        .into_iter()
-        .map(|(name, cpu_percent, memory)| {
-            let path = PathBuf::from(format!("/Applications/Fixture {name}.app"));
-            monitor::ProcessUsage {
-                id: path.display().to_string(),
-                name: format!("Fixture {name}"),
-                path: Some(path.clone()),
-                process_count: 1,
-                // These fixtures can never pass action identity validation.
-                // No UI test may send a signal to a real process.
-                members: vec![monitor::ProcessIdentity {
-                    pid: u32::MAX,
-                    start_time: 0,
-                    exe: Some(path.join("Contents/MacOS/fixture")),
-                }],
-                cpu_percent,
-                memory,
-            }
-        })
-        .collect(),
-    }
 }
 
 #[gpui::test]
@@ -1215,26 +1107,32 @@ fn monitor_actions_support_keyboard_focus_navigation_and_activation(cx: &mut Tes
             "monitor-terminate",
             "monitor-force-quit",
         ];
-        for iteration in 0..menu_buttons.len() * 2 {
-            window.press("tab", cx);
-            assert!(
-                menu_buttons.iter().any(|&id| window
-                    .try_find(id)
-                    .is_some_and(|button| button.focused() == Some(true))),
-                "Tab escaped the monitor action menu at {iteration}: {:?}; container={}",
-                menu_buttons
-                    .map(|id| (id, window.try_find(id).and_then(|button| button.focused()))),
-                launcher.read(cx).dialog_focus.is_focused(window)
-            );
+        // Every pair of forward/backward navigation inputs must stay
+        // within the menu, even when crossing either end of the focus ring.
+        let navigation = ["tab", "shift-tab", "down", "up"];
+        for first in navigation {
+            for second in navigation {
+                for key in [first, second] {
+                    window.press(key, cx);
+                    assert!(
+                        menu_buttons.iter().any(|&id| window
+                            .try_find(id)
+                            .is_some_and(|button| button.focused() == Some(true))),
+                        "{first}, {second}: {key} escaped the action menu"
+                    );
+                    assert!(
+                        !launcher
+                            .read(cx)
+                            .should_hide_on_activation_loss(false, true)
+                    );
+                }
+            }
         }
-        for _ in 0..menu_buttons.len() * 2 {
-            window.press("shift-tab", cx);
-            assert!(
-                menu_buttons.iter().any(|&id| window
-                    .try_find(id)
-                    .is_some_and(|button| button.focused() == Some(true))),
-                "Shift+Tab escaped the monitor action menu"
-            );
+        for key in ["tab", "shift-tab"] {
+            for _ in 0..menu_buttons.len() * 2 {
+                window.press(key, cx);
+                assert!(launcher.read(cx).dialog_focus.contains_focused(window, cx));
+            }
         }
         assert_eq!(launcher.read(cx).monitor_selected, selected);
         for _ in 0..8 {
@@ -1487,6 +1385,277 @@ fn monitor_metric_tabs_and_pause_leave_process_actions_available(cx: &mut TestAp
         window.press("escape", cx);
         window.click("monitor-pause", cx);
         assert!(commands.try_recv().unwrap());
+    })
+    .unwrap();
+}
+
+#[gpui::test]
+fn catalog_generations_only_advance_when_a_request_is_accepted(cx: &mut TestAppContext) {
+    let (_, launcher) = fixture(cx);
+    launcher.update(cx, |this, cx| {
+        for start in [0, 1, u64::MAX] {
+            let (worker, commands) = async_channel::bounded(1);
+            this.worker = worker;
+            this.catalog_generation = start;
+            this.refresh_apps();
+            let queued = start.wrapping_add(1);
+            this.refresh_apps();
+            this.refresh_all(cx);
+            assert_eq!(this.catalog_generation, queued);
+            assert!(matches!(commands.try_recv(), Ok(worker::Command::Apps { generation }) if generation == queued));
+            this.refresh_all(cx);
+            assert_eq!(this.catalog_generation, queued.wrapping_add(1));
+            assert!(matches!(commands.try_recv(), Ok(worker::Command::Refresh { generation }) if generation == this.catalog_generation));
+            this.generation = start;
+            let token = this.cancelled.clone();
+            this.search(cx);
+            assert!(token.load(Ordering::Relaxed));
+            assert_eq!(this.generation, queued);
+        }
+    });
+}
+
+#[gpui::test]
+fn activation_loss_only_hides_an_idle_launcher(cx: &mut TestAppContext) {
+    use ActiveView::*;
+    let (_, launcher) = fixture(cx);
+    launcher.update(cx, |this, _| {
+        for view in [
+            Launcher,
+            Settings,
+            Workbench,
+            Proxy,
+            SoftwareUpdates,
+            UninstallTask,
+            PowerConfirmation,
+            Reminder,
+            UninstallConfirmation,
+            ErrorDialog,
+            ClipboardPreview,
+        ] {
+            this.active_view = view;
+            for flags in 0..32 {
+                let active = flags & 1 != 0;
+                let shell = flags & 2 != 0;
+                this.visible = flags & 4 != 0;
+                this.choosing_scope = flags & 8 != 0;
+                this.power_busy = flags & 16 != 0;
+                assert_eq!(
+                    this.should_hide_on_activation_loss(active, shell),
+                    view == Launcher && flags == 6
+                );
+            }
+        }
+    });
+}
+
+#[gpui::test]
+fn preview_is_offline_and_filters_the_sampled_rows(cx: &mut TestAppContext) {
+    let (handle, launcher) = crate::ui_test::window(cx, size(px(720.), px(560.)), |window, cx| {
+        cx.new(|cx| Launcher::monitor_preview(window, cx))
+    });
+    for (term, rows) in [("", 3), ("Beta", 1), ("absent", 0), ("Fixture", 3)] {
+        cx.update_window(handle.into(), |_, window, cx| {
+            launcher.update(cx, |this, cx| {
+                assert!(
+                    this.shell.is_none()
+                        && this.monitor_worker.is_none()
+                        && this.worker.is_closed()
+                );
+                this.input.update(cx, |input, cx| {
+                    let len = input.value().encode_utf16().count();
+                    input.replace_text_in_range(
+                        Some(0..len),
+                        &format!("/monitor {term}"),
+                        window,
+                        cx,
+                    );
+                });
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        launcher.read_with(cx, |this, _| assert_eq!(this.monitor_ranked.len(), rows));
+    }
+}
+
+#[test]
+fn command_w_dismisses_without_quitting_for_every_modifier_combination() {
+    for flags in 0..32 {
+        let shell = flags & 16 != 0;
+        let modifiers = Modifiers {
+            platform: flags & 1 != 0,
+            shift: flags & 2 != 0,
+            alt: flags & 4 != 0,
+            control: flags & 8 != 0,
+            ..Default::default()
+        };
+        let close = window_action("w", modifiers, shell);
+        let quit = window_action("q", modifiers, shell);
+        assert_eq!(close.is_some(), flags & 7 == 1);
+        assert_eq!(quit, (flags & 15 == 1).then_some(WindowAction::Quit));
+        if let Some(action) = close {
+            assert_eq!(
+                action,
+                if shell {
+                    WindowAction::Hide
+                } else {
+                    WindowAction::Close
+                }
+            );
+        }
+    }
+}
+
+#[gpui::test]
+fn composing_text_and_dismissing_settings_preserve_the_saved_config(cx: &mut TestAppContext) {
+    let (handle, launcher) = fixture(cx);
+    cx.update_window(handle.into(), |_, window, cx| {
+        launcher.update(cx, |this, cx| {
+            let before = toml::to_string(&this.config).unwrap();
+            for composing in [false, true] {
+                for settings in [false, true] {
+                    this.visible = true;
+                    this.cancelled = Arc::default();
+                    this.selected = 1;
+                    if composing {
+                        this.input.update(cx, |s, cx| {
+                            s.replace_and_mark_text_in_range(None, "拼音", Some(2..2), window, cx);
+                            assert!(s.marked_text_range(window, cx).is_some());
+                        });
+                        for key in ["down", "up", "enter", "escape"] {
+                            this.key_down(
+                                &KeyDownEvent {
+                                    keystroke: Keystroke::parse(key).unwrap(),
+                                    is_held: false,
+                                    prefer_character_input: false,
+                                },
+                                window,
+                                cx,
+                            );
+                            assert_eq!(this.selected, 1);
+                            assert!(this.visible);
+                        }
+                    }
+                    if settings {
+                        this.open_settings(window, cx);
+                    }
+                    let generation = this.activation_generation;
+                    this.prepare_hide(window, cx);
+                    assert!(!this.visible && this.cancelled.load(Ordering::Relaxed));
+                    assert!(this.settings.is_none() && this.settings_subscription.is_none());
+                    assert_eq!(this.active_view, ActiveView::Launcher);
+                    assert_ne!(this.activation_generation, generation);
+                    assert_eq!(toml::to_string(&this.config).unwrap(), before);
+                }
+            }
+        });
+    })
+    .unwrap();
+}
+
+#[gpui::test]
+fn learning_promotes_the_selected_app_for_this_input_only_after_success(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("usage.json");
+    let (handle, launcher) = fixture(cx);
+    cx.update_window(handle.into(), |_, window, cx| {
+        launcher.update(cx, |this, cx| {
+            let app = |name: &str| Candidate {
+                id: name.into(),
+                title: name.into(),
+                path: format!("/mock/{name}.app").into(),
+                detail: String::new(),
+                kind: Kind::App,
+                aliases: Vec::new(),
+            };
+            let news = app("News");
+            let next = app("Next Browser");
+            this.history = History::empty(path.clone());
+            this.history.record(&news.id).unwrap();
+            this.candidates = vec![news.clone(), next.clone()];
+            let type_query = |this: &mut Launcher,
+                              text: &str,
+                              window: &mut Window,
+                              cx: &mut Context<Launcher>| {
+                this.input
+                    .update(cx, |input, cx| input.set_value(text, window, cx));
+                this.search(cx);
+                this.results[0].title.clone()
+            };
+            assert_eq!(type_query(this, "ne", window, cx), news.title);
+            this.finish_open(&next, Err(anyhow::anyhow!("mock failure")), window, cx);
+            assert_eq!(type_query(this, "ne", window, cx), news.title);
+            this.finish_open(&next, Ok(()), window, cx);
+            this.history = History::load(path.clone()).unwrap();
+            assert_eq!(type_query(this, "NE", window, cx), next.title);
+            assert_eq!(type_query(this, "n", window, cx), news.title);
+            assert_eq!(type_query(this, "news", window, cx), news.title);
+            assert_eq!(type_query(this, "ne", window, cx), next.title);
+            this.finish_open(&news, Ok(()), window, cx);
+            assert_eq!(type_query(this, "ne", window, cx), news.title);
+            this.finish_open(&next, Ok(()), window, cx);
+            assert_eq!(type_query(this, "ne", window, cx), next.title);
+            this.candidates.push(app("NE"));
+            assert_eq!(type_query(this, "ne", window, cx), "NE");
+            this.candidates.pop();
+            this.candidates[0].aliases.push("ne".into());
+            assert_eq!(type_query(this, "ne", window, cx), news.title);
+
+            this.config_path = dir.path().join("config.toml");
+            this.candidates = vec![app("Project"), app("Proton")];
+            let proton = this.candidates[1].clone();
+            type_query(this, "pro", window, cx);
+            this.finish_open(&proton, Ok(()), window, cx);
+            assert_eq!(type_query(this, "pro", window, cx), "Proton");
+            this.toggle_favorite("Project", cx);
+            assert!(this.config.favorites.contains("Project"));
+            assert_eq!(this.results[this.selected].title, "Proton");
+            assert!(this.results.iter().any(|c| c.id == "command:proxy"));
+        });
+    })
+    .unwrap();
+}
+
+#[gpui::test]
+fn hidden_software_panel_does_not_steal_launcher_focus_on_show(cx: &mut TestAppContext) {
+    let (handle, launcher) = fixture(cx);
+    cx.update_window(handle.into(), |_, window, cx| {
+        launcher.update(cx, |this, cx| {
+            this.open_software_updates(window, cx);
+            assert_eq!(this.active_view, ActiveView::SoftwareUpdates);
+            assert!(this.software_panel.is_some());
+            this.hide_software_panel();
+            assert_eq!(this.active_view, ActiveView::Launcher);
+            assert!(this.software_panel.is_some());
+            this.show(window, cx);
+            assert_eq!(this.active_view, ActiveView::Launcher);
+            assert!(this.input.focus_handle(cx).is_focused(window));
+        });
+    })
+    .unwrap();
+}
+
+#[gpui::test]
+fn workspace_window_size_matches_active_view_presets(cx: &mut TestAppContext) {
+    let (handle, launcher) = fixture(cx);
+    cx.update_window(handle.into(), |_, window, cx| {
+        launcher.update(cx, |this, cx| {
+            assert_eq!(this.workspace_window_size(), None);
+            this.active_view = ActiveView::Proxy;
+            assert_eq!(this.workspace_window_size(), Some(size(px(960.), px(660.))));
+            this.active_view = ActiveView::Workbench;
+            assert_eq!(this.workspace_window_size(), Some(size(px(920.), px(640.))));
+            this.active_view = ActiveView::SoftwareUpdates;
+            assert_eq!(this.workspace_window_size(), Some(size(px(920.), px(640.))));
+            this.active_view = ActiveView::Settings;
+            assert_eq!(this.workspace_window_size(), Some(size(px(860.), px(620.))));
+            this.active_view = ActiveView::Launcher;
+            this.input
+                .update(cx, |input, cx| input.set_value("/monitor ", window, cx));
+            this.search(cx);
+            assert_eq!(this.workspace_window_size(), Some(size(px(900.), px(640.))));
+        });
     })
     .unwrap();
 }

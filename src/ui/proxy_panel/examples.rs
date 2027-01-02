@@ -97,7 +97,7 @@ impl Panel {
                         this.saving=true;
                         this.send(Command::ApplyExamples{revision:this.examples.revision,bindings},cx);
                     }))))
-            .child(muted("地区按节点名称匹配，订阅更新时同步。已有应用默认不勾选，勾选后只更改出口，保留专用端口和暂停状态。",cx).flex_shrink_0());
+            .child(muted("地区按节点名称匹配，订阅更新时同步。已有应用默认不勾选，勾选后更新模式和出口，保留端口与暂停状态。",cx).flex_shrink_0());
         for (index, item) in self.examples.choices.iter().enumerate() {
             page = page.child(
                 div()
@@ -117,7 +117,7 @@ impl Panel {
                             .text_color(cx.theme().muted_foreground),
                     )
                     .child(lists::two_lines(
-                        item.example.name().to_owned(),
+                        format!("{} · {}", item.example.mode().label(), item.example.name()),
                         item.hint.clone(),
                         cx,
                     ))

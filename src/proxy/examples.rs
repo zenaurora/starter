@@ -1,7 +1,7 @@
 //! Optional starter examples. Resolve against the same display snapshot the
 //! user reviewed. Creating children, their parent and app bindings is one
 //! transaction, so an incompatible name never leaves a partially edited tree.
-use super::{AppRule, Group, GroupKind, Region, Snapshot, Target, profile::Library};
+use super::{AppMode, AppRule, Group, GroupKind, Region, Snapshot, profile::Library};
 use anyhow::{Result, ensure};
 use std::{collections::HashSet, path::PathBuf};
 
@@ -16,6 +16,13 @@ pub enum Example {
 impl Example {
     pub const ALL: [Self; 4] = [Self::Safari, Self::ChatGpt, Self::Telegram, Self::Steam];
     const REGIONAL: [Self; 3] = [Self::Safari, Self::ChatGpt, Self::Steam];
+
+    pub fn mode(self) -> AppMode {
+        match self {
+            Self::Safari => AppMode::Smart,
+            Self::ChatGpt | Self::Steam | Self::Telegram => AppMode::Proxy,
+        }
+    }
 
     pub fn app(self) -> &'static str {
         match self {
@@ -137,7 +144,7 @@ impl Library {
                 "应用重复"
             );
             let id = example.group_id(self, &snapshot)?;
-            let target = Target::Node(id);
+            let target = example.mode().target(Some(id));
             if let Some(rule) = self.prefs.rules.iter_mut().find(|r| r.path == path) {
                 rule.target = target;
             } else {

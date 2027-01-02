@@ -1,0 +1,1 @@
+The monochrome service marks are from [Simple Icons 14.15.0](https://www.npmjs.com/package/simple-icons/v/14.15.0), distributed under [CC0 1.0](https://github.com/simple-icons/simple-icons/blob/14.15.0/LICENSE.md). The brand names and marks belong to their respective owners. Starter uses them to identify the services being tested.

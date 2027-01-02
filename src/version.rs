@@ -1,168 +1,74 @@
-use anyhow::anyhow;
+use anyhow::{Context, ensure};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Version {
-    major: u64,
-    minor: u64,
-    patch: u64,
-    rc: ReleaseCandidate,
+    core: [u64; 3],
+    stage: Stage,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+// Derived ordering compares the core first, then puts a stable release
+// after all its candidates. Spelling breaks ties between rc01 and rc1.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Stage {
+    Candidate(ReleaseCandidate),
+    Stable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ReleaseCandidate {
-    rc: String,
     num: u64,
+    digits: String,
+}
+
+fn number(text: &str) -> anyhow::Result<u64> {
+    ensure!(
+        !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()),
+        "expected ASCII digits"
+    );
+    text.parse().context("version number overflow")
 }
 
 impl Version {
-    /// Hand-written cursor parser for the project's own format
-    /// `major.minor.patch[-rcN]` (pre-release must be `rc` + digits, e.g.
-    /// `2.1.3-rc1`), optionally prefixed with `v`. Anything else is rejected.
+    /// Only accept Starter's own release tags: [v]major.minor.patch[-rcN].
     pub fn parse(version: &str) -> anyhow::Result<Self> {
-        if version.is_empty() {
-            return Err(anyhow!("version is empty"));
-        }
-
-        let bytes = version.as_bytes();
-        let mut pos = 0usize;
-
-        // Optional leading 'v', e.g. "v1.2.3"
-        if bytes.first() == Some(&b'v') {
-            pos += 1;
-        }
-
-        let major = Self::read_number(bytes, &mut pos)?;
-        Self::expect_dot(bytes, &mut pos)?;
-        let minor = Self::read_number(bytes, &mut pos)?;
-        Self::expect_dot(bytes, &mut pos)?;
-        let patch = Self::read_number(bytes, &mut pos)?;
-
-        // Optional release candidate, e.g. "-rc.1" / "-rc2"
-        let rc = if bytes.get(pos) == Some(&b'-') {
-            pos += 1;
-            Self::read_release_candidate(&version[pos..])?
-        } else {
-            anyhow::ensure!(pos == bytes.len(), "unexpected version suffix");
-            ReleaseCandidate {
-                rc: String::new(),
-                num: 0,
-            }
+        let tag = version.strip_prefix('v').unwrap_or(version);
+        let (base, stage) = match tag.split_once("-rc") {
+            None => (tag, Stage::Stable),
+            Some((base, digits)) => (
+                base,
+                Stage::Candidate(ReleaseCandidate {
+                    num: number(digits)?,
+                    digits: digits.to_owned(),
+                }),
+            ),
         };
-
-        Ok(Version {
-            major,
-            minor,
-            patch,
-            rc,
-        })
+        let mut parts = base.split('.');
+        let mut core = [0; 3];
+        for component in &mut core {
+            let text = parts.next().context("missing version component")?;
+            ensure!(
+                text == "0" || !text.starts_with('0'),
+                "leading zero in version"
+            );
+            *component = number(text)?;
+        }
+        ensure!(parts.next().is_none(), "unexpected version suffix");
+        Ok(Self { core, stage })
     }
 
-    /// True when a pre-release / release-candidate suffix is present.
     pub fn is_prerelease(&self) -> bool {
-        !self.rc.rc.is_empty()
-    }
-
-    /// Sort key: numeric core first, a release outranks a pre-release,
-    /// then the pre-release number and name break ties.
-    fn key(&self) -> (u64, u64, u64, u8, u64, &str) {
-        let rank = if self.rc.rc.is_empty() { 1 } else { 0 };
-        (
-            self.major,
-            self.minor,
-            self.patch,
-            rank,
-            self.rc.num,
-            self.rc.rc.as_str(),
-        )
-    }
-
-    /// Reads a run of ASCII digits starting at `*pos`, accumulating the value
-    /// with `value * 10 + digit`. Advances `*pos` past the digits it consumed.
-    fn read_number(bytes: &[u8], pos: &mut usize) -> anyhow::Result<u64> {
-        let start = *pos;
-        let mut value: u64 = 0;
-
-        while let Some(&digit) = bytes.get(*pos) {
-            if !digit.is_ascii_digit() {
-                break;
-            }
-            // Guard against overflow instead of silently wrapping / panicking.
-            value = value
-                .checked_mul(10)
-                .and_then(|v| v.checked_add((digit - b'0') as u64))
-                .ok_or_else(|| anyhow!("version number overflow"))?;
-            *pos += 1;
-        }
-
-        if *pos == start {
-            return Err(anyhow!("expected a number at position {start}"));
-        }
-        // Reject leading zeros like "01", but allow the single "0".
-        if *pos - start > 1 && bytes[start] == b'0' {
-            return Err(anyhow!("leading zero is not allowed at position {start}"));
-        }
-        Ok(value)
-    }
-
-    /// Consumes a single '.' separator, advancing the cursor.
-    fn expect_dot(bytes: &[u8], pos: &mut usize) -> anyhow::Result<()> {
-        match bytes.get(*pos) {
-            Some(&b'.') => {
-                *pos += 1;
-                Ok(())
-            }
-            Some(&c) => Err(anyhow!(
-                "expected '.' at position {pos}, found '{}'",
-                c as char
-            )),
-            None => Err(anyhow!("unexpected end, expected '.'")),
-        }
-    }
-
-    /// Parses the pre-release suffix, accepting only `rc` followed by digits,
-    /// e.g. "rc1" -> { rc: "rc1", num: 1 }. All other spellings are rejected.
-    fn read_release_candidate(text: &str) -> anyhow::Result<ReleaseCandidate> {
-        // Must start with the literal "rc".
-        let digits = text
-            .strip_prefix("rc")
-            .ok_or_else(|| anyhow!("only 'rc<number>' pre-release is supported, found '{text}'"))?;
-        // "rc" alone is invalid; the rest must be all ASCII digits.
-        if digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
-            return Err(anyhow!("invalid release candidate number in '{text}'"));
-        }
-        let num: u64 = digits
-            .parse()
-            .map_err(|_| anyhow!("release candidate number overflow in '{text}'"))?;
-        Ok(ReleaseCandidate {
-            rc: text.to_string(),
-            num,
-        })
-    }
-}
-
-impl Ord for Version {
-    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        self.key().cmp(&other.key())
-    }
-}
-
-impl PartialOrd for Version {
-    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
-        Some(self.cmp(other))
+        matches!(self.stage, Stage::Candidate(_))
     }
 }
 
 impl std::fmt::Display for Version {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if self.rc.rc.is_empty() {
-            write!(f, "{}.{}.{}", self.major, self.minor, self.patch)
-        } else {
-            write!(
-                f,
-                "{}.{}.{}-{}",
-                self.major, self.minor, self.patch, self.rc.rc
-            )
+        let [major, minor, patch] = self.core;
+        write!(f, "{major}.{minor}.{patch}")?;
+        if let Stage::Candidate(rc) = &self.stage {
+            write!(f, "-rc{}", rc.digits)?;
         }
+        Ok(())
     }
 }
 
@@ -183,5 +89,40 @@ mod tests {
         }
         assert!(Version::parse("v0.3.0").unwrap() < Version::parse("0.10.0").unwrap());
         assert!(Version::parse("0.3.0-rc2").unwrap() < Version::parse("0.3.0").unwrap());
+    }
+
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn release_tags_round_trip_and_order_numerically(
+            [a, b, c, x, y] in any::<[u64; 5]>(), padding in 0..5usize
+        ) {
+            let tag = format!("{a}.{b}.{c}");
+            let release = Version::parse(&format!("v{tag}")).unwrap();
+            prop_assert!(!release.is_prerelease());
+            prop_assert_eq!(release.to_string(), tag.clone());
+            let candidate = |n| format!("{tag}-rc{}{n}", "0".repeat(padding));
+            let first = Version::parse(&candidate(x)).unwrap();
+            let second = Version::parse(&candidate(y)).unwrap();
+            prop_assert!(first.is_prerelease() && first < release);
+            prop_assert_eq!(first.cmp(&second), x.cmp(&y));
+            prop_assert_eq!(first.to_string(), candidate(x));
+            let other = Version::parse(&format!("{a}.{x}.{y}")).unwrap();
+            prop_assert_eq!(release.cmp(&other), (b, c).cmp(&(x, y)));
+        }
+
+        #[test]
+        fn invalid_component_never_turns_into_an_update(n in any::<u64>(), bad in "[^0-9]{1,8}") {
+            for part in [
+                format!("0{n}"),
+                format!("+{n}"),
+                format!("{bad}{n}"),
+                format!("{}{n}", u64::MAX),
+            ] {
+                let tag = format!("1.{part}.0");
+                prop_assert!(Version::parse(&tag).is_err(), "{}", tag);
+            }
+        }
     }
 }

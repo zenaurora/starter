@@ -7,9 +7,96 @@ use super::{
     subscription::safe_node,
 };
 use anyhow::{Context, Result, ensure};
+use serde::Deserialize;
 use serde_json::{Value, json};
+use std::sync::OnceLock;
 
 pub(super) const MANUAL: &str = "manual";
+
+/// Protocol metadata supplied by Concord's `config.protocolCatalog` RPC so
+/// Starter does not duplicate kernel protocol capabilities or field mappings.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct KernelProtocolSpec {
+    pub kind: String,
+    #[allow(dead_code)]
+    pub label: String,
+    #[allow(dead_code)]
+    pub tier: String,
+    #[allow(dead_code)]
+    pub editable_in_form: bool,
+    pub requires_server: bool,
+    pub supports_tls: bool,
+    pub optional_tls: bool,
+    pub supports_ws: bool,
+    #[serde(default)]
+    pub user_key: Option<String>,
+    #[serde(default)]
+    pub secret_key: Option<String>,
+    #[serde(default)]
+    pub sni_key: Option<String>,
+    #[allow(dead_code)]
+    #[serde(default)]
+    pub cipher_key: Option<String>,
+    #[serde(default)]
+    pub defaults: Value,
+}
+
+static KERNEL_CATALOG: OnceLock<Vec<KernelProtocolSpec>> = OnceLock::new();
+
+pub(super) fn has_kernel_catalog() -> bool {
+    KERNEL_CATALOG.get().is_some()
+}
+
+pub(super) fn install_kernel_catalog(protocols: Vec<KernelProtocolSpec>) {
+    if !protocols.is_empty() {
+        let _ = KERNEL_CATALOG.set(protocols);
+    }
+}
+
+/// Offline fallback used only before Concord has connected (e.g., unit tests).
+fn fallback_outbound_kind(kind: &str) -> bool {
+    matches!(
+        kind,
+        "ss" | "ssr"
+            | "vmess"
+            | "vless"
+            | "trojan"
+            | "hysteria"
+            | "hysteria2"
+            | "tuic"
+            | "anytls"
+            | "socks5"
+            | "http"
+            | "snell"
+            | "wireguard"
+            | "mieru"
+            | "naive"
+            | "shadowquic"
+            | "masque"
+            | "gost-relay"
+            | "openvpn"
+            | "ssh"
+    )
+}
+
+pub(super) fn is_supported_outbound(kind: &str) -> bool {
+    if let Some(catalog) = KERNEL_CATALOG.get() {
+        catalog
+            .iter()
+            .any(|spec| spec.requires_server && spec.kind.eq_ignore_ascii_case(kind))
+    } else {
+        fallback_outbound_kind(kind)
+    }
+}
+
+fn kernel_spec(protocol: Protocol) -> Option<&'static KernelProtocolSpec> {
+    let kind = protocol.kind()?;
+    KERNEL_CATALOG
+        .get()?
+        .iter()
+        .find(|spec| spec.kind.eq_ignore_ascii_case(kind))
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Protocol {
@@ -55,16 +142,46 @@ impl Protocol {
         }
     }
 
+    pub fn kind(self) -> Option<&'static str> {
+        Some(match self {
+            Self::Shadowsocks => "ss",
+            Self::Trojan => "trojan",
+            Self::Vless => "vless",
+            Self::Vmess => "vmess",
+            Self::Hysteria2 => "hysteria2",
+            Self::Tuic => "tuic",
+            Self::AnyTls => "anytls",
+            Self::Socks5 => "socks5",
+            Self::Http => "http",
+            Self::Other => return None,
+        })
+    }
+
     pub fn optional_tls(self) -> bool {
-        matches!(self, Self::Vless | Self::Vmess | Self::Http | Self::Socks5)
+        kernel_spec(self).map_or_else(
+            || matches!(self, Self::Vless | Self::Vmess | Self::Http | Self::Socks5),
+            |s| s.optional_tls,
+        )
     }
+
     pub fn supports_tls(self) -> bool {
-        !matches!(self, Self::Shadowsocks | Self::Other)
+        kernel_spec(self).map_or_else(
+            || !matches!(self, Self::Shadowsocks | Self::Other),
+            |s| s.supports_tls,
+        )
     }
+
     pub fn supports_ws(self) -> bool {
-        matches!(self, Self::Vless | Self::Vmess | Self::Trojan)
+        kernel_spec(self).map_or_else(
+            || matches!(self, Self::Vless | Self::Vmess | Self::Trojan),
+            |s| s.supports_ws,
+        )
     }
+
     pub fn user_key(self) -> Option<&'static str> {
+        if let Some(spec) = kernel_spec(self) {
+            return spec.user_key.as_deref();
+        }
         match self {
             Self::Http | Self::Socks5 => Some("username"),
             Self::Tuic => Some("uuid"),
@@ -73,16 +190,41 @@ impl Protocol {
     }
 
     pub fn secret_key(self) -> Option<&'static str> {
+        if let Some(spec) = kernel_spec(self) {
+            return spec.secret_key.as_deref();
+        }
         match self {
             Self::Other => None,
             Self::Vless | Self::Vmess => Some("uuid"),
             _ => Some("password"),
         }
     }
+
     fn sni_key(self) -> &'static str {
+        if let Some(spec) = kernel_spec(self)
+            && let Some(key) = spec.sni_key.as_deref()
+        {
+            return key;
+        }
         match self {
             Self::Vless | Self::Vmess => "servername",
             _ => "sni",
+        }
+    }
+
+    fn apply_defaults(self, spec: &mut Value) {
+        if let Some(meta) = kernel_spec(self)
+            && let Some(defaults) = meta.defaults.as_object()
+            && let Some(target) = spec.as_object_mut()
+        {
+            for (k, v) in defaults {
+                target.entry(k.clone()).or_insert_with(|| v.clone());
+            }
+            return;
+        }
+        if self == Self::Vmess {
+            spec["cipher"] = json!("auto");
+            spec["alterId"] = json!(0);
         }
     }
 }
@@ -173,11 +315,9 @@ impl NodeDraft {
         } else {
             ensure!(p != Protocol::Other, "请选择协议");
             let id = format!("n-{}", hex::encode(random::<16>()?));
-            let mut spec = json!({"name":id,"type":p.label().to_ascii_lowercase()});
-            if p == Protocol::Vmess {
-                spec["cipher"] = json!("auto");
-                spec["alterId"] = json!(0);
-            }
+            let kind = p.kind().context("请选择协议")?;
+            let mut spec = json!({"name": id, "type": kind});
+            p.apply_defaults(&mut spec);
             (id, spec)
         };
         spec["server"] = json!(server);

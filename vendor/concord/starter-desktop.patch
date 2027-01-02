@@ -1,0 +1,195 @@
+diff --git a/bins/desktop/Cargo.toml b/bins/desktop/Cargo.toml
+--- a/bins/desktop/Cargo.toml
++++ b/bins/desktop/Cargo.toml
+@@ -14,13 +14,15 @@
+ doc = false
+ 
+ [features]
++default = ["full"]
++full = ["concord-engine/script", "dep:concord-controller", "dep:tokio-util"]
+ debug = ["concord-api/debug"]
+ jemalloc = ["concord-platform/jemalloc", "dep:tikv-jemallocator"]
+ 
+ [dependencies]
+ concord-api = { workspace = true }
+-concord-controller = { workspace = true }
+-concord-engine = { workspace = true, features = ["script"] }
++concord-controller = { workspace = true, optional = true }
++concord-engine = { workspace = true }
+ concord-ipc = { workspace = true }
+ concord-platform = { workspace = true }
+ concord-proto = { workspace = true }
+@@ -28,7 +30,7 @@
+ futures-util = { workspace = true }
+ serde_json = { workspace = true }
+ tokio = { workspace = true, features = ["full"] }
+-tokio-util = { workspace = true }
++tokio-util = { workspace = true, optional = true }
+ tracing = { workspace = true, features = ["release_max_level_debug"] }
+ # Never called here: it caps the `log` records that dependencies such as rustls compile in.
+ log = { workspace = true, features = ["release_max_level_debug"] }
+diff --git a/bins/desktop/src/main.rs b/bins/desktop/src/main.rs
+--- a/bins/desktop/src/main.rs
++++ b/bins/desktop/src/main.rs
+@@ -4,7 +4,9 @@
+ //! `concord run` runs a profile without an app; see `standalone`. `concord -t` checks one; see
+ //! `check`.
+ 
++#[cfg(feature = "full")]
+ mod check;
++#[cfg(feature = "full")]
+ mod standalone;
+ 
+ use std::io::BufRead;
+@@ -17,6 +19,7 @@
+ use concord_ipc::{FramedChannel, Token};
+ use concord_rpc::Server;
+ use tokio::runtime::Builder;
++#[cfg(feature = "full")]
+ use tokio_util::sync::CancellationToken;
+ use tracing_subscriber::layer::SubscriberExt;
+ 
+@@ -57,6 +60,7 @@
+         println!("{}", concord_engine::VERSION);
+         return ExitCode::SUCCESS;
+     }
++    #[cfg(feature = "full")]
+     if first == "-t" {
+         return match check::parse(args) {
+             Ok(options) => block_on(|| check::run(options)),
+@@ -66,6 +70,7 @@
+             }
+         };
+     }
++    #[cfg(feature = "full")]
+     if first == "run" {
+         return match standalone::parse(args) {
+             Ok(standalone::Command::Run(options)) => block_on(|| async {
+@@ -82,6 +87,10 @@
+             }
+         };
+     }
++    #[cfg(not(feature = "full"))]
++    if matches!(first.as_str(), "run" | "-t") || args.next().is_some() {
++        return ExitCode::FAILURE;
++    }
+     let token = match read_token(std::io::stdin().lock()) {
+         Ok(token) => token,
+         Err(reason) => {
+@@ -123,7 +132,11 @@
+ 
+     let engine = Engine::new(EngineConfig {
+         sink: bus.clone(),
+-        host: concord_engine::HostProfile::native(),
++        host: concord_engine::HostProfile {
++            mitm: cfg!(feature = "full"),
++            can_set_clock: cfg!(feature = "full"),
++            ..concord_engine::HostProfile::native()
++        },
+         platform: Arc::new(concord_platform::NativePlatform::new()),
+     });
+     Control::new(
+@@ -162,7 +175,9 @@
+     }
+ 
+     let server = Server::new(Arc::clone(&control));
++    #[cfg(feature = "full")]
+     let controller_stop = CancellationToken::new();
++    #[cfg(feature = "full")]
+     let controller = tokio::spawn(concord_controller::serve(
+         Arc::clone(&control),
+         controller_stop.clone(),
+@@ -172,8 +187,11 @@
+         () = termination() => {}
+     }
+ 
+-    controller_stop.cancel();
+-    let _ = controller.await;
++    #[cfg(feature = "full")]
++    {
++        controller_stop.cancel();
++        let _ = controller.await;
++    }
+     shut_down(&control).await;
+     ExitCode::SUCCESS
+ }
+diff --git a/bins/desktop/tests/check.rs b/bins/desktop/tests/check.rs
+--- a/bins/desktop/tests/check.rs
++++ b/bins/desktop/tests/check.rs
+@@ -1,3 +1,5 @@
++#![cfg(feature = "full")]
++
+ use std::path::Path;
+ use std::process::Command;
+ 
+diff --git a/bins/desktop/tests/controller.rs b/bins/desktop/tests/controller.rs
+--- a/bins/desktop/tests/controller.rs
++++ b/bins/desktop/tests/controller.rs
+@@ -1,3 +1,5 @@
++#![cfg(feature = "full")]
++
+ //! Puts the same profile in front of `concord run` and mihomo and compares the
+ //! JSON shape each controller answers with:
+ //! `CONCORD_MIHOMO=<path to the mihomo binary> cargo test -p concord-desktop --test controller -- --ignored`.
+diff --git a/bins/desktop/tests/group_config.rs b/bins/desktop/tests/group_config.rs
+--- a/bins/desktop/tests/group_config.rs
++++ b/bins/desktop/tests/group_config.rs
+@@ -1,3 +1,5 @@
++#![cfg(feature = "full")]
++
+ use std::process::Command;
+ 
+ #[test]
+diff --git a/bins/desktop/tests/standalone.rs b/bins/desktop/tests/standalone.rs
+--- a/bins/desktop/tests/standalone.rs
++++ b/bins/desktop/tests/standalone.rs
+@@ -1,3 +1,4 @@
++#![cfg(feature = "full")]
+ #![cfg(unix)]
+ #![allow(
+     clippy::disallowed_methods,
+diff --git a/.agents/commands.md b/.agents/commands.md
+--- a/.agents/commands.md
++++ b/.agents/commands.md
+@@ -90,7 +90,7 @@
+   loop to the members that have them:
+ 
+   ```sh
+-  for crate in concord-common concord-engine concord-mitm; do
++  for crate in concord-common concord-desktop concord-engine concord-mitm; do
+     cargo clippy -p "$crate" --no-default-features --all-targets -- -D warnings
+     cargo test -p "$crate" --no-default-features
+   done
+diff --git a/.github/workflows/ci.yaml b/.github/workflows/ci.yaml
+--- a/.github/workflows/ci.yaml
++++ b/.github/workflows/ci.yaml
+@@ -72,7 +72,7 @@
+       # The workspace build turns these features on, so only a crate built alone goes without them.
+       - name: Clippy crates without their optional features
+         run: |
+-          for crate in concord-common concord-engine concord-mitm; do
++          for crate in concord-common concord-desktop concord-engine concord-mitm; do
+             cargo clippy -p "$crate" --no-default-features --all-targets --locked -- -D warnings
+           done
+ 
+@@ -124,7 +124,7 @@
+ 
+       - name: Test crates without their optional features
+         run: |
+-          for crate in concord-common concord-engine concord-mitm; do
++          for crate in concord-common concord-desktop concord-engine concord-mitm; do
+             cargo test -p "$crate" --no-default-features --locked
+           done
+ 
+diff --git a/.github/workflows/toolchain-drift.yaml b/.github/workflows/toolchain-drift.yaml
+--- a/.github/workflows/toolchain-drift.yaml
++++ b/.github/workflows/toolchain-drift.yaml
+@@ -49,7 +49,7 @@
+ 
+       - name: Clippy crates without their optional features
+         run: |
+-          for crate in concord-common concord-engine concord-mitm; do
++          for crate in concord-common concord-desktop concord-engine concord-mitm; do
+             cargo clippy -p "$crate" --no-default-features --all-targets --locked -- -D warnings
+           done
+ 

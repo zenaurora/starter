@@ -1,15 +1,20 @@
 [package]
 name = "starter"
-version = "0.12.0"
+version = "1.0.0"
 edition = "2024"
 description = "A keyboard-first desktop launcher for macOS"
 license = "MIT"
 rust-version = "1.100"
 
+[[example]]
+name = "monitor_preview"
+path = "src/monitor_preview.rs"
+
 [dependencies]
 anyhow = "1"
 delin = { version = "=0.2.1", features = ["serde"] }
 async-channel = "2"
+base64 = "0.23"
 dirs = "7"
 fastrand = "2"
 file_icon_provider = "1.0.2"
@@ -44,7 +49,6 @@ tempfile = "3"
 sysinfo = { version = "0.40.1", default-features = false, features = ["system", "disk", "network"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
-security-framework = "3.7"
 objc2-security = { version = "0.3", default-features = false, features = ["std", "Authorization"] }
 objc2-system-configuration = { version = "0.3", default-features = false, features = ["std", "SCPreferences", "SCNetworkConfiguration", "objc2-security"] }
 libc = "0.2"
@@ -70,5 +74,6 @@ codegen-units = 1
 strip = "debuginfo"
 
 [dev-dependencies]
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 gpui-kit = { version = "1.2.0", features = ["test-support"] }
 proptest = "1.12"

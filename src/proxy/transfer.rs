@@ -1,6 +1,6 @@
 //! Explicit user-requested exports only. Starter backups preserve subscriptions
 //! and stable node IDs. Clash exports use readable node labels and no host secrets
-//! (Keychain, LAN access, statistics or subscription addresses).
+//! (vault key, LAN access, statistics or subscription addresses).
 
 use super::{
     concord::Core,
@@ -110,18 +110,35 @@ fn clash(data: &Library) -> Result<String> {
             }
         }
     }
-    if let Some(rules) = profile["rules"].as_array_mut() {
-        for rule in rules {
+    let rename_targets = |rules: &mut serde_json::Value| {
+        for rule in rules.as_array_mut().into_iter().flatten() {
             let Some(line) = rule.as_str() else { continue };
-            let (line, suffix) = line
-                .strip_suffix(",no-resolve")
-                .map_or((line, ""), |line| (line, ",no-resolve"));
-            if let Some((prefix, target)) = line.rsplit_once(',')
+            if line.starts_with("SUB-RULE,") {
+                continue;
+            }
+            let mut body = line;
+            let mut suffix = String::new();
+            while let Some((rest, flag)) = body.rsplit_once(',') {
+                if matches!(flag, "no-resolve" | "src" | "extended-matching") {
+                    suffix = format!(",{flag}{suffix}");
+                    body = rest;
+                } else {
+                    break;
+                }
+            }
+            if let Some((prefix, target)) = body.rsplit_once(',')
                 && let Some(name) = names.get(target)
             {
                 *rule = json!(format!("{prefix},{name}{suffix}"));
             }
         }
+    };
+    rename_targets(&mut profile["rules"]);
+    if let Some(branches) = profile
+        .get_mut("sub-rules")
+        .and_then(serde_json::Value::as_object_mut)
+    {
+        branches.values_mut().for_each(rename_targets);
     }
     serde_saphyr::to_string(&profile).map_err(|_| anyhow::anyhow!("无法生成 Clash 配置"))
 }
@@ -208,7 +225,7 @@ mod tests {
         lib.set_lan(true)?;
         let mut app = AppRule::new(
             "/Applications/Test.app",
-            Target::Node(lib.prefs.selected.clone().unwrap()),
+            Target::SmartNode(lib.prefs.selected.clone().unwrap()),
         );
         app.port = Some(17892);
         lib.route(app)?;

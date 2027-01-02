@@ -7565,10 +7565,11 @@ checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 
 [[package]]
 name = "starter"
-version = "0.12.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "async-channel",
+ "base64 0.23.1",
  "block2 0.6.2",
  "chrono",
  "delin",
@@ -7604,7 +7605,7 @@ dependencies = [
  "regex",
  "ring",
  "roxmltree",
- "security-framework",
+ "rustls",
  "serde",
  "serde-saphyr 3.2.0",
  "serde_json",

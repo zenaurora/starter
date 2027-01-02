@@ -12,8 +12,8 @@ impl Panel {
     }
 
     pub(super) fn settings(&self, cx: &Context<Self>) -> AnyElement {
-        if let Step::Probe(seconds) = self.step {
-            return self.probe_form(seconds, cx);
+        if let Step::Probe { seconds, unified } = self.step {
+            return self.probe_form(seconds, unified, cx);
         }
         let running = self.state.run != Run::Off;
         let busy = self.state.busy;
@@ -21,6 +21,7 @@ impl Panel {
         let stop = self.state.run == Run::Local;
         let mut view = div()
             .id("proxy-settings")
+            .test_support()
             .size_full()
             .overflow_y_scroll()
             .flex()
@@ -218,7 +219,11 @@ impl Panel {
         .child(
             setting(
                 "延迟测试",
-                "手动测速和策略组健康检查共用测试地址与超时设置。",
+                if self.state.prefs.probe.unified {
+                    "统一延迟已开启。节点和策略组优先使用复用连接的响应时间。"
+                } else {
+                    "首次延迟包含建连。节点和策略组共用测试地址与超时。"
+                },
                 cx,
             )
             .child(
@@ -226,7 +231,11 @@ impl Panel {
                     .small()
                     .label(format!("{} 秒 · 编辑", self.state.prefs.probe.seconds))
                     .on_click(cx.listener(|this, _, window, cx| {
-                        this.step = Step::Probe(this.state.prefs.probe.seconds);
+                        let probe = &this.state.prefs.probe;
+                        this.step = Step::Probe {
+                            seconds: probe.seconds,
+                            unified: probe.unified,
+                        };
                         this.confirm = None;
                         this.reveal_password = false;
                         this.value.update(cx, |field, cx| {
@@ -240,7 +249,7 @@ impl Panel {
         )
         .child(
             muted(
-                "Concord v0.1.1+3  ·  通过本机专用通道控制  ·  不接管未使用代理的流量",
+                "Concord v0.1.1+3 定制版  ·  本机专用通道  ·  不接管未使用代理的流量",
                 cx,
             )
             .mt_4(),
@@ -276,7 +285,8 @@ impl Panel {
         let addr = format!("127.0.0.1:{}", self.state.prefs.port);
         let content = if terminal {
             format!(
-                "export http_proxy=http://{addr} https_proxy=http://{addr} all_proxy=socks5h://{addr}"
+                "export http_proxy=http://{addr} https_proxy=http://{addr} all_proxy=socks5h://{addr} \
+                 HTTP_PROXY=http://{addr} HTTPS_PROXY=http://{addr} ALL_PROXY=socks5h://{addr}"
             )
         } else {
             format!("http://{addr}")
@@ -296,13 +306,16 @@ impl Panel {
         cx.notify();
     }
 
-    fn probe_form(&self, seconds: u8, cx: &Context<Self>) -> AnyElement {
+    fn probe_form(&self, seconds: u8, unified: bool, cx: &Context<Self>) -> AnyElement {
         let reset = Button::new("probe-reset")
             .small()
             .label("恢复默认")
             .on_click(cx.listener(|this, _, window, cx| {
                 let probe = Probe::default();
-                this.step = Step::Probe(probe.seconds);
+                this.step = Step::Probe {
+                    seconds: probe.seconds,
+                    unified: probe.unified,
+                };
                 this.value
                     .update(cx, |field, cx| field.set_value(probe.url, window, cx));
                 cx.notify();
@@ -312,13 +325,18 @@ impl Panel {
             .small()
             .label("保存")
             .disabled(self.state.busy || self.saving)
-            .on_click(cx.listener(move |this, _, _, cx| {
+            .on_click(cx.listener(move |this, _, window, cx| {
                 let probe = Probe {
                     url: this.value.read(cx).value().trim().to_owned(),
                     seconds,
+                    unified,
                 };
                 if let Err(e) = probe.validate() {
                     this.fail(e.to_string(), cx);
+                    return;
+                }
+                if probe == this.state.prefs.probe {
+                    this.finish_step(window, cx);
                     return;
                 }
                 this.saving = true;
@@ -347,31 +365,68 @@ impl Panel {
                     b.bg(cx.theme().accent).text_color(cx.theme().primary)
                 })
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.step = Step::Probe(n as u8);
+                    this.step = Step::Probe {
+                        seconds: n as u8,
+                        unified,
+                    };
                     cx.notify();
                 }))
         });
-        let tip = "测试请求会通过被测节点发出。请填写可信、响应小的网页地址，避免使用订阅地址。";
-        let info = "自动测速、故障转移和负载均衡组按需每 5 分钟检查一次。测网速使用独立的 Cloudflare 测速服务。";
+        let tip = "请选择可信、响应小的网页。请勿输入订阅链接。";
+        let info =
+            "节点、策略组和分段测速共用测试地址。服务状态访问实际站点，网速另用 Cloudflare。";
         div()
             .size_full()
             .px_1()
             .flex()
             .flex_col()
-            .gap_4()
-            .child(header)
+            .gap_3()
+            .child(header.flex_shrink_0())
             .child(
                 div()
+                    .id("probe-fields")
+                    .overflow_y_scroll()
+                    .min_h_0()
+                    .flex_1()
                     .flex()
                     .flex_col()
-                    .gap_2()
+                    .gap_3()
+                    .child(
+                        setting(
+                            "统一延迟",
+                            if unified {
+                                "首次请求后，优先计同一连接上第二次请求的耗时。"
+                            } else {
+                                "只测首次请求，包括代理建连和目标网站握手。"
+                            },
+                            cx,
+                        )
+                        .child(
+                            Switch::new("probe-unified")
+                                .checked(unified)
+                                .on_change(cx.listener(move |this, value, _, cx| {
+                                    this.step = Step::Probe {
+                                        seconds,
+                                        unified: *value,
+                                    };
+                                    cx.notify();
+                                })),
+                        ),
+                    )
                     .child(muted("测试地址", cx))
-                    .child(Input::new(&self.value)),
+                    .child(div().flex_shrink_0().child(Input::new(&self.value)))
+                    .child(muted(tip, cx).flex_shrink_0())
+                    .child(muted("超时时间", cx))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_shrink_0()
+                            .gap_1()
+                            .flex_wrap()
+                            .children(durations),
+                    )
+                    .child(muted(info, cx).flex_shrink_0()),
             )
-            .child(muted(tip, cx))
-            .child(muted("超时时间", cx))
-            .child(div().flex().gap_1().flex_wrap().children(durations))
-            .child(muted(info, cx))
             .into_any_element()
     }
 }

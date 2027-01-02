@@ -4,9 +4,11 @@ Starter 是一个使用 Rust 和 GPU 原生渲染的桌面启动器。它常驻�
 
 **仅支持 macOS** · `Option+Space`
 
-[下载 Starter 0.12.0 · macOS Apple Silicon](https://github.com/zenaurora/starter/releases/download/v0.12.0/Starter-0.12.0-macos-arm64.dmg) · [更新说明](docs/releases/0.12.0.md)
+[下载 Apple Silicon 版](https://github.com/zenaurora/starter/releases/download/v1.0.0/Starter-1.0.0-macos-arm64.dmg) · [下载 Intel 版](https://github.com/zenaurora/starter/releases/download/v1.0.0/Starter-1.0.0-macos-x86_64.dmg) · [Starter 1.0.0 更新说明](docs/releases/1.0.0.md)
 
-本次仅发布 arm64 安装包。Intel Mac 可继续使用 [0.11.0](https://github.com/zenaurora/starter/releases/tag/v0.11.0)。
+**从 0.12.0 升级前**，使用过钥匙串版代理库的用户请先在旧版导出完整代理备份。1.0 改用本地密钥，无法直接读取旧钥匙串加密的数据。详见[迁移和恢复说明](docs/proxy.md#数据和故障恢复)。
+
+[搜索与测速的设计对照](docs/optimization.md) · [性能数据与回归验证](docs/verification.md) · [代理延迟读法](docs/proxy.md#怎么看延迟)
 
 ## 功能
 
@@ -28,7 +30,7 @@ Starter 是一个使用 Rust 和 GPU 原生渲染的桌面启动器。它常驻�
 
 开发运行需要 Rust 1.100+（2024 edition）。Starter 使用 [Zed 官方 GPUI](https://github.com/zed-industries/gpui) 0.3.0 和对应的 `gpui_platform` 创建窗口并在 macOS 上渲染。[GPUI Kit](https://github.com/longbridge/gpui-kit/releases/tag/v1.2.0) 1.2.0 提供界面组件、图标和交互测试工具。
 
-macOS 应使用 `.app` 包，以获得正确的菜单栏、图标和窗口行为：
+macOS 打包还需要 Xcode Command Line Tools 和 CMake（可用 `brew install cmake` 安装）。以下命令一起编译 Starter 和定制版 Concord，生成带菜单栏和图标的应用包。
 
 ```sh
 bash scripts/bundle-macos.sh --debug
@@ -67,7 +69,9 @@ open target/debug/Starter.app
 | `/wallpaper`、`/wp`、`壁纸` | 浏览壁纸，设置轮换范围、间隔和快捷键 |
 | `/prev`、`/next` | 立即切换到上一张、下一张壁纸 |
 
-`↑↓` 选择，`Enter` 打开，`⌘+Enter` 在 Finder 中显示，`Shift+Enter` 复制路径。收藏应用会排在前面。
+`↑↓` 选择，`Enter` 打开，`⌘+Enter` 在 Finder 中显示，`Shift+Enter` 复制路径。空搜索优先显示收藏应用。
+
+应用搜索会学习短词。输入 `ne`，选中并成功打开 Next，下次输入 `ne` 会优先推荐它。完整名称和精确别名仍优先。每个词按最近 8 次选择计数，同票时最近一次优先。每个应用最多记住 16 个短词，只保留能从名称或别名按顺序取出的字母、数字或中文，最多 16 个字符。数据保存在本地配置目录的 `usage.json`，兼容旧的次数和时间记录。文件搜索、命令、剪贴板和打开失败的尝试不参与学习。
 
 ### 临时搜索目录
 
@@ -91,11 +95,15 @@ open target/debug/Starter.app
 
 点击首页「监控」右侧的「代理」打开总览，或使用菜单栏「Starter → 代理」、设置里的「代理」或 `/proxy`。在总览按 `Esc` 返回原来的搜索。打开面板不会开启代理。
 
-先导入订阅或添加节点，在「应用代理」里给每个应用指定节点或策略组，单独暂停或恢复绑定。规则模式默认让未匹配流量直连。开启「系统代理」后，遵循 macOS 代理设置的应用才会自动接入。也可以只启动本地代理，手动将应用的 HTTP 或 SOCKS5 地址设为 `127.0.0.1:17890`。进程无法识别时，可以为每个应用分配单独的本机端口并手动填入。本版没有 TUN。
+在总览的「服务状态」点 ChatGPT、Google、哔哩哔哩或 YouTube，直接查看当前节点的可用性和延迟。点「一键检测」或按 `⌘R` 测这四项。点「更多」或在「代理节点」里点对应行的「服务与诊断」，就能查看该节点的线路详情和全部 13 项服务，无需切换节点或先查出口 IP。
+
+节点测速默认开启统一延迟，优先显示复用连接的耗时。「代理设置 → 延迟测试」可以切换模式、更改地址和超时。想看首次访问慢在哪一步，点「服务与诊断 → 分段测速」。同一页的服务卡片会同时显示站点响应和整项检测耗时。详见[延迟读法](docs/proxy.md#怎么看延迟)。
+
+导入订阅或添加节点后，「规则」模式默认智能分流。未单独设置的应用先匹配网络规则，其余流量按目标判断，中国大陆和局域网直连，其他流量跟随当前节点。在「应用代理」中可为每个应用选择「智能分流」「全部直连」或「全部走代理」，单独指定节点或策略组后点「保存」。开启「系统代理」后，遵循 macOS 代理设置的应用才会自动接入。也可以只启动本地代理，手动将应用的 HTTP 或 SOCKS5 地址设为 `127.0.0.1:7890`。进程无法识别时，可以为每个应用分配单独的本机端口并手动填入。本版没有 TUN。
 
 「应用代理 → 推荐方案」可预览 Safari、ChatGPT、Telegram 和 Steam 的地区分流。「代理节点」支持嵌套组、按地区和订阅自动更新成员、批量停用与诊断。「网络规则」提供 GeoIP、GeoSite 和 Rule-Set 选择器，可保存、导入与切换 Delin 分流方案。参见 [Delin 示例](docs/examples/Starter-example.dln) 和 [配置迁移说明](docs/proxy.md#分流方案与-delin)。
 
-应用包包含 Concord。首次打包会下载固定版本的内核、对应源码、GeoIP 与 GeoSite 数据并校验 SHA-256。单独用 `cargo run` 调试时先运行一次 `bash scripts/prepare-concord.sh`。操作、配置迁移、凭据保护、实测范围和恢复步骤见[代理说明](docs/proxy.md)。
+应用包内的 Concord 从[仓库内的源码和补丁](vendor/concord/README.md)编译。首次构建需要下载锁定的 Rust 依赖、GeoIP 和 GeoSite 数据。直接用 `cargo run` 调试代理时先运行 `bash scripts/prepare-concord.sh`。配置、订阅和 MRS 规则集通过本机内存接口交给内核，凭据保护和导出注意事项见[代理说明](docs/proxy.md)。
 
 ## 桌面壁纸
 
@@ -196,7 +204,7 @@ xcrun swift scripts/test-macos-fullscreen.swift --ime
 
 推送 `v*` 标签会触发 GitHub Actions，构建 macOS DMG 并创建 GitHub Release。默认构建 Apple Silicon 和 Intel 两种架构，`v0.12.0` 仅构建 Apple Silicon 版本。发布说明放在 `docs/releases/<version>.md`。
 
-卸载任务的实现教程见[内嵌卸载终端教程](docs/从零读懂Starter内嵌卸载终端.md)，性能优化说明见[性能优化记录](docs/优化路线.md)。
+其他开发文档包括[内嵌卸载终端教程](docs/从零读懂Starter内嵌卸载终端.md)和[早期优化记录](docs/优化路线.md)。
 
 ## 设计边界
 

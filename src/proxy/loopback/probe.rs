@@ -44,7 +44,7 @@ fn main() -> io::Result<()> {
         .split_once('/')
         .unwrap();
     let (address, http_port) = host.rsplit_once(':').expect("origin port");
-    assert!(address == "127.0.0.1" || address.ends_with(".test"));
+    assert!(matches!(address, "127.0.0.1" | "www.google.com") || address.ends_with(".test"));
     let origin: u16 = http_port.parse().unwrap();
     let mut socket = TcpStream::connect((Ipv4Addr::LOCALHOST, port))?;
     socket.set_read_timeout(Some(Duration::from_secs(5)))?;

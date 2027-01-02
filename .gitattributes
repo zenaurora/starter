@@ -1,0 +1,2 @@
+# An empty context line in a unified diff is a single space, including at EOF.
+vendor/concord/*.patch text eol=lf whitespace=-blank-at-eol,-blank-at-eof

@@ -490,7 +490,14 @@ fn node_candidate_matches(record: &Value, item: &Software) -> bool {
 
 fn bun(env: &Environment, program: &Path, cancel: &AtomicBool) -> Result<Batch> {
     let output = env.run(program, &["pm", "ls", "--global"], cancel)?;
+    parse_bun(&output, env, program)
+}
+
+pub(super) fn parse_bun(output: &str, env: &Environment, program: &Path) -> Result<Batch> {
     let mut batch = Batch::default();
+    let root = env
+        .path_setting("BUN_INSTALL", env.home.join(".bun"))
+        .join("install/global/node_modules");
     for line in output.lines() {
         let line = line.trim_start_matches(|c: char| c.is_whitespace() || "├└─│".contains(c));
         let Some((name, version)) = line.rsplit_once('@') else {
@@ -507,22 +514,30 @@ fn bun(env: &Environment, program: &Path, cancel: &AtomicBool) -> Result<Batch> 
             &["update", "--global", name],
         );
         entry.description = "Bun 全局包 · 更新时检查，保留原版本范围".into();
-        let root = env
-            .path_setting("BUN_INSTALL", env.home.join(".bun"))
-            .join("install/global/node_modules")
-            .join(name);
-        batch.owned.push(canonical(&root));
-        entry.path = Some(root);
+        let path = root.join(name);
+        batch.owned.push(canonical(&path));
+        entry.path = Some(path);
         batch.items.push(entry);
     }
+    // Bun has emitted both header formats. A diagnostic merely containing
+    // "(0)" or "no packages" must not turn a failed scan into an empty list.
+    let text = output.trim();
+    let empty = text.is_empty()
+        || text == "(0)"
+        || ["no packages", "no packages installed", "no packages found"]
+            .iter()
+            .any(|msg| text.trim_end_matches('.').eq_ignore_ascii_case(msg))
+        || text.lines().any(|line| {
+            let line = line.trim();
+            ["node_modules (0)", "node_modules (0 installed)"]
+                .iter()
+                .any(|suffix| {
+                    line.strip_suffix(suffix)
+                        .is_some_and(|root| root.is_empty() || root.ends_with([' ', '/']))
+                })
+        });
     ensure!(
-        output.trim().is_empty()
-            || !batch.items.is_empty()
-            || output
-                .lines()
-                .any(|line| line.trim_end().ends_with(" node_modules (0 installed)"))
-            || output.contains("(0)")
-            || output.contains("no packages"),
+        !batch.items.is_empty() || empty,
         "Bun 返回的全局包清单格式暂不支持，本次未能读取"
     );
     Ok(batch)

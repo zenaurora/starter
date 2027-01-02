@@ -52,15 +52,20 @@ impl Review {
         };
         let target = |t: &Target| {
             let id = match t {
-                Target::Node(id) => id.as_str(),
+                Target::Node(id) | Target::SmartNode(id) => id.as_str(),
                 Target::Direct => "DIRECT",
                 Target::Reject => "REJECT",
-                Target::Selected => p.selected.as_deref().unwrap_or(""),
+                Target::Selected | Target::Smart => p.selected.as_deref().unwrap_or(""),
             };
-            if blocked.contains(id) {
+            let name = if blocked.contains(id) {
                 format!("拦截 · {}", label(id))
             } else {
                 label(id)
+            };
+            if t.app_mode() == Some(AppMode::Smart) {
+                format!("智能分流 · {name}")
+            } else {
+                name
             }
         };
         let mut rows = vec![(

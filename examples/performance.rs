@@ -1,5 +1,6 @@
 //! Reproducible search timings and Rust heap usage; no GUI or user files are touched.
 //! Run with `cargo run --release --locked --example performance -- 10000`.
+//! Append `--unique` for numbered files or `--mixed` for varied names and extensions.
 use starter::{
     catalog::Application,
     config::Config,
@@ -53,8 +54,11 @@ unsafe impl GlobalAlloc for Heap {
 static HEAP: Heap = Heap;
 
 fn measure(label: &str, rounds: usize, mut search: impl FnMut() -> Vec<Candidate>) {
-    // Warm filesystem/library initialization before timing identical requests.
-    black_box(search());
+    let first_start = Instant::now();
+    let hits = black_box(search());
+    let first = first_start.elapsed();
+    let count = hits.len();
+    drop(hits);
     let live = LIVE.load(Relaxed);
     PEAK.store(live, Relaxed);
     ALLOCATED.store(0, Relaxed);
@@ -66,8 +70,9 @@ fn measure(label: &str, rounds: usize, mut search: impl FnMut() -> Vec<Candidate
     let allocated = ALLOCATED.load(Relaxed);
     let peak = PEAK.load(Relaxed).saturating_sub(live);
     println!(
-        "{label}: {:.3} ms/query, {:.1} KiB allocated/query, {:.1} KiB peak extra heap",
-        elapsed.as_secs_f64() * 1000.0 / rounds as f64,
+        "{label}: {count} hits, {:.2} µs first, {:.2} µs repeat, {:.1} KiB allocated/repeat, {:.1} KiB peak extra heap",
+        first.as_secs_f64() * 1e6,
+        elapsed.as_secs_f64() * 1e6 / rounds as f64,
         allocated as f64 / rounds as f64 / 1024.0,
         peak as f64 / 1024.0,
     );
@@ -106,6 +111,9 @@ fn main() -> anyhow::Result<()> {
         });
     }
 
+    let unique = std::env::args().any(|arg| arg == "--unique");
+    let mixed = std::env::args().any(|arg| arg == "--mixed");
+    let mut rng = fastrand::Rng::with_seed(42);
     let fixture = tempfile::tempdir()?;
     for directory in 0..count.div_ceil(100) {
         let root = fixture
@@ -113,7 +121,23 @@ fn main() -> anyhow::Result<()> {
             .join(format!("project-{directory:04}/documents"));
         std::fs::create_dir_all(&root)?;
         for file in 0..100.min(count - directory * 100) {
-            let name = if file % 10 == 0 {
+            let file = if unique { directory * 100 + file } else { file };
+            let name = if mixed {
+                // Vary both words and lengths. Neither duplicate names nor
+                // digit-only variation should dominate these measurements.
+                let topic = rng
+                    .choice([
+                        "Draft", "main", "report", "项目", "Plan", "预算", "README", "notes",
+                        "Image", "tools",
+                    ])
+                    .unwrap();
+                let ext = rng
+                    .choice(["rs", "md", "js", "csv", "png", "txt", "pdf"])
+                    .unwrap();
+                let label: String = (0..rng.usize(3..23)).map(|_| rng.alphanumeric()).collect();
+                let suffix = if file % 13 == 0 { "-summary" } else { "" };
+                format!("{topic}-{label}-{directory}{suffix}.{ext}")
+            } else if file % 10 == 0 {
                 format!("项目报告-{file:03}.md")
             } else {
                 format!("report-{file:03}-annual-summary.md")
@@ -122,15 +146,26 @@ fn main() -> anyhow::Result<()> {
         }
     }
     let before = LIVE.load(Relaxed);
+    let indexing = Instant::now();
     let index = search::file_index(&[fixture.path().to_owned()], &AtomicBool::new(false));
+    let build = indexing.elapsed();
     let retained = LIVE.load(Relaxed).saturating_sub(before);
     println!(
-        "file index/{} entries: {:.2} MiB retained Rust heap",
+        "file index/{} entries (unique files: {unique}, mixed: {mixed}): {:.1} ms build, {:.2} MiB retained Rust heap",
         index.len(),
+        build.as_secs_f64() * 1000.0,
         retained as f64 / 1024.0 / 1024.0,
     );
-    for query in ["", "report", "rpeort", "项目", "zzzzzzzz"] {
-        measure(&format!("files/{count}/{query:?}"), 3, || {
+    for query in [
+        "",
+        "report",
+        "rpeort",
+        "项目",
+        "zzzzzzzz",
+        "summary",
+        "report-053",
+    ] {
+        measure(&format!("files/{count}/{query:?}"), 15, || {
             index.search(query, &AtomicBool::new(false)).unwrap()
         });
     }

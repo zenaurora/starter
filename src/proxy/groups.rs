@@ -205,7 +205,7 @@ impl Preferences {
 
     pub fn references(&self, ids: &HashSet<String>) -> Vec<String> {
         let mut labels = Vec::new();
-        let points_to = |target: &Target| matches!(target, Target::Node(id) if ids.contains(id));
+        let points_to = |target: &Target| target.fixed_id().is_some_and(|id| ids.contains(id));
         if self.selected.as_ref().is_some_and(|id| ids.contains(id)) {
             labels.push("当前出口".into());
         }
@@ -310,7 +310,7 @@ impl Library {
                         "请选择一个未被删除且可用的节点"
                     );
                     let redirect = |target: &mut Target| {
-                        if let Target::Node(id) = target
+                        if let Target::Node(id) | Target::SmartNode(id) = target
                             && set.contains(id)
                         {
                             *id = new_id.clone();
@@ -359,5 +359,77 @@ impl Library {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use proptest::prelude::*;
+
+    // The reference follows outgoing edges. Production uses a reverse
+    // topological pass, so this checks both dependency direction and order.
+    fn reaches(prefs: &Preferences, id: &str, target: &str) -> bool {
+        id == target
+            || prefs
+                .groups
+                .iter()
+                .find(|g| g.id == id)
+                .is_some_and(|g| g.members.iter().any(|m| reaches(prefs, m, target)))
+    }
+
+    proptest! {
+        #[test]
+        fn nested_groups_match_reachability_and_reject_back_edges(
+            edges in prop::collection::vec(any::<u16>(), 1..10), disabled in 0u8..16,
+            rotation in 0usize..100, key in 0usize..100
+        ) {
+            let mut prefs = Preferences::default();
+            let leaves = ["n-0", "n-1", "n-2", "n-3"];
+            for (i, id) in leaves.iter().enumerate() {
+                if disabled & (1 << i) != 0 {
+                    prefs.disabled.insert((*id).into());
+                }
+            }
+            for (i, mask) in edges.iter().enumerate() {
+                let mut members = Vec::new();
+                for (j, id) in leaves.iter().enumerate() {
+                    if mask & (1 << j) != 0 {
+                        members.push((*id).into());
+                    }
+                }
+                for j in 0..i {
+                    if mask & (16 << j) != 0 {
+                        members.push(format!("g-{j}"));
+                    }
+                }
+                if members.is_empty() {
+                    members.push("n-0".into());
+                }
+                prefs.groups.push(Group {
+                    id: format!("g-{i}"),
+                    members,
+                    ..Group::default()
+                });
+            }
+            prefs.groups.rotate_left(rotation % edges.len());
+            let blocked = prefs.unavailable();
+            let pick = key % edges.len();
+            let id = &prefs.groups[pick].id;
+            let excluded = prefs.invalid_members(id);
+            for group in &prefs.groups {
+                let usable = leaves.iter().any(|&leaf| {
+                    !prefs.disabled.contains(leaf) && reaches(&prefs, &group.id, leaf)
+                });
+                prop_assert_eq!(blocked.contains(&group.id), !usable);
+                prop_assert_eq!(
+                    excluded.contains(group.id.as_str()),
+                    reaches(&prefs, &group.id, id)
+                );
+            }
+            let mut cycle = prefs.clone();
+            cycle.groups[pick].members.push(id.clone());
+            prop_assert!(cycle.ordered_groups().is_err());
+        }
     }
 }

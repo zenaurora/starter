@@ -432,7 +432,7 @@ impl Launcher {
                         .justify_start()
                         .ghost()
                         .small()
-                        .label("在 Finder 中显示")
+                        .label("在访达中显示")
                         .disabled(path.is_none())
                         .on_click(cx.listener(move |this, _, window, cx| {
                             this.reveal_monitor_path(path.clone(), window, cx)
@@ -594,21 +594,15 @@ impl Launcher {
     }
 
     pub(super) fn set_monitor_sampling(&mut self, enabled: bool) {
-        // Preserve a fresh selection across a quick panel switch. Hidden
-        // windows should not retain the process table or render stale results.
-        if !self.visible
-            || (enabled
-                && !self.dashboard.paused
-                && !self.monitor_sampling
-                && self
-                    .monitor_snapshot
-                    .as_ref()
-                    .is_some_and(|s| s.sampled_at.elapsed() > Duration::from_secs(3)))
-        {
+        // Preserve recent trend history across quick panel switches. Hidden
+        // windows release the process table and stale snapshots (>30s) reset cleanly.
+        let stale = self
+            .monitor_snapshot
+            .as_ref()
+            .is_some_and(|s| s.sampled_at.elapsed() > Duration::from_secs(30));
+        if !self.visible || (enabled && !self.dashboard.paused && !self.monitor_sampling && stale) {
             self.monitor_snapshot = None;
             self.monitor_ranked = Arc::from([]);
-        }
-        if !enabled {
             self.dashboard = Dashboard::default();
         }
         let enabled = enabled && !self.dashboard.paused;

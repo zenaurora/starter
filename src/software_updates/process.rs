@@ -1,7 +1,7 @@
 use super::Invocation;
 use anyhow::{Context, Result, bail, ensure};
 use std::{
-    ffi::{OsStr, OsString},
+    ffi::OsString,
     fs::File,
     io::Read,
     os::unix::{fs::PermissionsExt, process::CommandExt},
@@ -11,26 +11,6 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-
-const PROXY_VARIABLES: &[&str] = &[
-    "HTTP_PROXY",
-    "HTTPS_PROXY",
-    "ALL_PROXY",
-    "NO_PROXY",
-    "http_proxy",
-    "https_proxy",
-    "all_proxy",
-    "no_proxy",
-];
-
-fn preserve_proxy_variables(variables: &mut Vec<(OsString, OsString)>) {
-    for key in PROXY_VARIABLES {
-        if let Some(value) = std::env::var_os(key) {
-            variables.retain(|(existing, _)| existing != OsStr::new(key));
-            variables.push(((*key).into(), value));
-        }
-    }
-}
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct Environment {
@@ -91,13 +71,18 @@ impl Environment {
         directories.retain(|p| unique.insert(p.clone()));
         let path =
             std::env::join_paths(directories).unwrap_or_else(|_| crate::task_terminal::task_path());
-        // Preserve the manager's registry, credentials, mirrors and installation settings.
-        // Reconstructing a whitelist silently changes source configuration for some tools.
-        let mut variables: Vec<_> = std::env::vars_os().collect();
-        // Make proxy forwarding explicit: update commands run with env_clear(), and GUI apps
-        // commonly receive either uppercase or lowercase proxy names.
-        preserve_proxy_variables(&mut variables);
-        for (key, value) in [
+        Self::from_environment(home, path, std::env::vars_os())
+    }
+
+    fn from_environment(
+        home: PathBuf,
+        path: OsString,
+        inherited: impl Iterator<Item = (OsString, OsString)>,
+    ) -> Self {
+        // env_clear() is followed by this complete snapshot. Keep manager
+        // settings and upper/lower-case proxy names unless overridden below.
+        let mut variables: std::collections::BTreeMap<OsString, OsString> = inherited.collect();
+        variables.extend([
             ("PATH".into(), path.clone()),
             ("HOME".into(), home.as_os_str().into()),
             ("LANG".into(), "en_US.UTF-8".into()),
@@ -106,13 +91,9 @@ impl Environment {
             ("HOMEBREW_NO_ANALYTICS".into(), "1".into()),
             ("HOMEBREW_NO_ENV_HINTS".into(), "1".into()),
             ("NO_COLOR".into(), "1".into()),
-        ] {
-            variables.retain(|(existing, _)| existing != &key);
-            variables.push((key, value));
-        }
-        variables.sort_by(|a, b| a.0.cmp(&b.0));
+        ]);
         Self {
-            variables,
+            variables: variables.into_iter().collect(),
             home,
             path,
         }
@@ -274,25 +255,37 @@ pub(super) fn package_name(name: &str) -> bool {
 mod tests {
     use super::*;
 
-    #[test]
-    fn update_commands_keep_upper_and_lowercase_proxy_variables() {
-        let root = tempfile::tempdir().unwrap();
-        let mut environment = Environment::fixture(root.path(), Path::new("/bin"));
-        for (key, value) in [
-            ("HTTP_PROXY", "http://upper.example:8080"),
-            ("HTTPS_PROXY", "http://secure.example:8443"),
-            ("ALL_PROXY", "socks5://all.example:1080"),
-            ("NO_PROXY", "localhost,127.0.0.1"),
-            ("http_proxy", "http://lower.example:8080"),
-            ("https_proxy", "http://lower-secure.example:8443"),
-            ("all_proxy", "socks5://lower-all.example:1080"),
-            ("no_proxy", "localhost"),
-        ] {
-            environment.variables.push((key.into(), value.into()));
-        }
-        let variables = environment.variables_for(Path::new("/bin/tool"));
-        for key in PROXY_VARIABLES {
-            assert!(variables.iter().any(|(name, _)| name == OsStr::new(key)));
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn update_commands_keep_upper_and_lowercase_proxy_variables(
+            present in any::<u8>(), values in prop::array::uniform8("[a-z :/.0-9]{0,32}")
+        ) {
+            let keys = [
+                "HTTP_PROXY",
+                "HTTPS_PROXY",
+                "ALL_PROXY",
+                "NO_PROXY",
+                "http_proxy",
+                "https_proxy",
+                "all_proxy",
+                "no_proxy",
+            ];
+            let inherited = keys
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| present & (1 << i) != 0)
+                .map(|(i, key)| (OsString::from(key), OsString::from(&values[i])));
+            let env = Environment::from_environment("/fixture".into(), "/bin".into(), inherited);
+            let vars = env.variables_for(Path::new("/fixture/tools/npm"));
+            for (i, key) in keys.iter().enumerate() {
+                let found: Vec<_> = vars.iter().filter(|(k, _)| k == key).collect();
+                prop_assert_eq!(found.len(), usize::from(present & (1 << i) != 0));
+                if let Some(pair) = found.first() {
+                    prop_assert_eq!(&pair.1, &OsString::from(&values[i]));
+                }
+            }
         }
     }
 }

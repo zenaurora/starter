@@ -43,6 +43,12 @@ pub enum Status {
     Failed(String),
 }
 
+// Status can also be constructed by the UI. Keep even oversized telemetry
+// in the same range as the progress bar without overflowing the product.
+fn percent(received: u64, total: u64) -> u64 {
+    (u128::from(received.min(total)) * 100 / u128::from(total.max(1))) as u64
+}
+
 impl Status {
     pub fn busy(&self) -> bool {
         matches!(
@@ -82,7 +88,7 @@ impl Status {
             Self::Downloading { total: 0, .. } => "正在准备下载…".into(),
             Self::Downloading { received, total } => format!(
                 "正在下载… {}%（{:.1} / {:.1} MiB）",
-                received * 100 / total.max(&1),
+                percent(*received, *total),
                 *received as f64 / 1048576.,
                 *total as f64 / 1048576.
             ),
@@ -223,7 +229,7 @@ fn copy_verified(
         );
         writer.write_all(&buffer[..count])?;
         hash.update(&buffer[..count]);
-        let percent = received * 100 / asset.size.max(1);
+        let percent = percent(received, asset.size);
         if percent != last_percent {
             progress(Status::Downloading {
                 received,
@@ -299,6 +305,91 @@ mod tests {
             name,
             size: bytes.len() as u64,
             digest: Some(format!("sha256:{}", hex::encode(Sha256::digest(bytes)))),
+        }
+    }
+
+    use proptest::prelude::*;
+
+    proptest! {
+        #[test]
+        fn download_status_is_bounded_and_only_interruptible_stages_cancel(
+            received in any::<u64>(), total in any::<u64>()
+        ) {
+            let download = Status::Downloading { received, total };
+            let label = download.label();
+            if total == 0 {
+                prop_assert!(download.progress().is_none());
+            } else {
+                let expected = u128::from(received.min(total)) * 100 / u128::from(total);
+                prop_assert!(label.contains(&format!("{}%", expected)), "{}", label);
+                prop_assert!((0.0..=1.0).contains(&download.progress().unwrap()));
+            }
+            for state in [
+                Status::Idle,
+                Status::Checking,
+                Status::Connecting,
+                download,
+                Status::Verifying { total },
+                Status::Preparing,
+                Status::Installing,
+                Status::Cancelled,
+                Status::UpToDate,
+                Status::Failed(String::new()),
+            ] {
+                prop_assert_eq!(
+                    state.can_cancel(),
+                    matches!(state, Status::Verifying { .. } | Status::Preparing)
+                );
+                prop_assert!(!state.can_cancel() || state.busy());
+            }
+        }
+
+        #[test]
+        fn release_selection_requires_a_unique_exact_target(
+            version in 0u16..=u16::MAX, counts in prop::array::uniform2(0usize..4), arm in any::<bool>(),
+            wrong_url in any::<bool>()
+        ) {
+            let v = format!("0.{version}.0");
+            let mut files = Vec::new();
+            for (platform, count) in ["macos-arm64", "macos-x86_64"].into_iter().zip(counts) {
+                for _ in 0..count {
+                    let mut item = asset(&v, platform, "dmg", b"data");
+                    if wrong_url {
+                        item.browser_download_url.push_str(".extra");
+                    }
+                    files.push(item);
+                }
+            }
+            let arch = if arm { "aarch64" } else { "x86_64" };
+            prop_assert_eq!(
+                select_asset(&files, &v, "macos", arch).is_ok(),
+                counts[usize::from(!arm)] == 1 && !wrong_url
+            );
+        }
+
+        #[test]
+        fn verification_never_accepts_a_partial_or_cancelled_copy(
+            data in prop::collection::vec(any::<u8>(), 1..2048), cut in any::<usize>(),
+            cancel_when_verifying in any::<bool>(), partial in any::<bool>()
+        ) {
+            let item = asset("0.12.0", "macos-arm64", "dmg", &data);
+            let end = if partial {
+                cut % data.len()
+            } else {
+                data.len()
+            };
+            let mut output = Vec::new();
+            let flag = AtomicBool::new(false);
+            let mut verified = false;
+            let result = copy_verified(&data[..end], &mut output, &item, &flag, &mut |s| {
+                if matches!(s, Status::Verifying { .. }) {
+                    verified = true;
+                    flag.store(cancel_when_verifying, Ordering::Relaxed);
+                }
+            });
+            prop_assert_eq!(result.is_ok(), !partial && !cancel_when_verifying);
+            prop_assert_eq!(verified, !partial);
+            prop_assert_eq!(output.as_slice(), &data[..end]);
         }
     }
 

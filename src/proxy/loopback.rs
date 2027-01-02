@@ -47,6 +47,67 @@ fn bind() -> Result<TcpListener> {
     Ok(TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?)
 }
 
+/// Bound acceptance separately from the subsequent blocking conversation.
+/// Darwin propagates O_NONBLOCK to accepted streams, on which SO_RCVTIMEO
+/// alone cannot prevent a race between accept() and the peer's first write.
+pub(super) fn accept_local(listener: &TcpListener) -> Result<TcpStream> {
+    use std::{io::ErrorKind, time::Instant};
+    listener.set_nonblocking(true)?;
+    let timeout = Duration::from_secs(5);
+    let deadline = Instant::now() + timeout;
+    loop {
+        match listener.accept() {
+            Ok((stream, addr)) => {
+                ensure!(addr.ip().is_loopback(), "expected a loopback peer");
+                stream.set_nonblocking(false)?;
+                stream.set_read_timeout(Some(timeout))?;
+                stream.set_write_timeout(Some(timeout))?;
+                return Ok(stream);
+            }
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::Interrupted) => {
+                ensure!(Instant::now() < deadline, "no loopback request");
+                thread::sleep(Duration::from_millis(5));
+            }
+            Err(e) => return Err(e.into()),
+        }
+    }
+}
+
+#[test]
+fn accepted_stream_waits_for_a_late_first_byte() -> Result<()> {
+    let listener = bind()?;
+    let mut client = TcpStream::connect(listener.local_addr()?)?;
+    let mut server = accept_local(&listener)?;
+    let writer = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(20));
+        client.write_all(b"x")
+    });
+    let mut byte = [0];
+    let result = server.read_exact(&mut byte);
+    writer.join().unwrap()?;
+    result?;
+    assert_eq!(byte, [b'x']);
+    Ok(())
+}
+
+/// A single selected HTTP node in memory. No port is opened by this fixture.
+pub(super) fn http_node(host: &str, port: u16) -> Result<(Library, String)> {
+    let mut data = Library::default();
+    data.save_node(&NodeDraft {
+        name: "local".into(),
+        details: NodeDetails {
+            server: host.into(),
+            port,
+            protocol: Protocol::Http,
+            ..Default::default()
+        },
+        ..Default::default()
+    })?;
+    let id = data.endpoints().next().unwrap().id.clone();
+    data.prefs.selected = Some(id.clone());
+    Ok((data, id))
+}
+
 /// An origin server and the two fake upstream HTTP proxies share the same
 /// response logic. A proxy answers CONNECT locally and never forwards a byte.
 fn answer(stream: TcpStream, label: &str) -> Result<()> {
@@ -234,6 +295,105 @@ fn unidentified_socks(
 
 #[test]
 #[ignore = "requires scripts/prepare-concord.sh and macOS process lookup"]
+fn smart_apps_and_ports_share_domestic_rules_and_keep_independent_exits() -> Result<()> {
+    let peers = Peers::start()?;
+    let root = tempfile::tempdir()?;
+    let browser = client(root.path(), "Browser (, Beta)")?;
+    let other = client(root.path(), "Unassigned")?;
+    let (mut lib, _) = http_node("127.0.0.1", peers.ports[1])?;
+    lib.feeds[0].nodes.push(Endpoint {
+        id: "macau".into(),
+        name: "Macau".into(),
+        spec: json!({"type":"http","server":"127.0.0.1","port":peers.ports[2]}),
+    });
+    let port = mixed_port()?;
+    lib.prefs.port = port;
+    let app_port = mixed_port()?;
+    let mut binding = AppRule::new(&browser, Target::SmartNode("macau".into()));
+    binding.port = Some(app_port);
+    lib.route(binding.clone())?;
+    let dns = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))?;
+    lib.prefs.dns.enabled = true;
+    lib.prefs.dns.main.push(dns.local_addr()?.to_string());
+    let local = format!("http://127.0.0.1:{}/", peers.ports[0]);
+    let remote = format!("http://www.google.com:{}/", peers.ports[0]);
+    lib.reconcile()?;
+    let mut core = Core::launch()?;
+    core.apply(lib.live_profile()?, lib.selection()?)?;
+    core.listen()?;
+    for (client, inlet, foreign) in [
+        (&browser, port, "two"),
+        (&other, app_port, "two"),
+        (&other, port, "one"),
+    ] {
+        assert_eq!(
+            request(client, inlet, &local).context("LAN via smart exit")?,
+            "direct"
+        );
+        assert_eq!(
+            request(client, inlet, &remote).with_context(|| format!("foreign via {foreign}"))?,
+            foreign
+        );
+    }
+
+    // Redirect the two domestic decisions to a local fixture instead of
+    // dialing a real Chinese site. No test traffic leaves loopback.
+    let mut config = lib.live_profile()?;
+    let first = lib.prefs.selected.clone().unwrap();
+    for line in config["sub-rules"]["starter-smart-macau"]
+        .as_array_mut()
+        .unwrap()
+    {
+        let text = line.as_str().unwrap();
+        if text.starts_with("GEOSITE,cn,") || text.starts_with("GEOIP,CN,") {
+            assert!(text.contains(",DIRECT"));
+            *line = json!(text.replace(",DIRECT", &format!(",{first}")));
+        }
+    }
+    core.apply(config, lib.selection()?)?;
+    for (host, expected) in [
+        ("www.baidu.com", "one"),
+        ("223.5.5.5", "one"),
+        ("www.google.com", "two"),
+        ("8.8.8.8", "two"),
+    ] {
+        let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, app_port))?;
+        stream.set_read_timeout(Some(Duration::from_secs(4)))?;
+        write!(
+            stream,
+            "GET http://{host}/check HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n"
+        )?;
+        let mut result = String::new();
+        stream.read_to_string(&mut result)?;
+        assert_eq!(
+            result.split_once("\r\n\r\n").map(|(_, body)| body),
+            Some(expected),
+            "{host}"
+        );
+    }
+    binding.target = Target::Node("macau".into());
+    lib.route(binding.clone())?;
+    core.apply(lib.live_profile()?, lib.selection()?)?;
+    assert_eq!(request(&browser, port, &local)?, "two");
+    binding.target = Target::Direct;
+    lib.route(binding.clone())?;
+    lib.prefs
+        .dns
+        .hosts
+        .insert("www.google.com".into(), Ipv4Addr::LOCALHOST.into());
+    core.apply(lib.live_profile()?, lib.selection()?)?;
+    assert_eq!(request(&browser, port, &local)?, "direct");
+    assert_eq!(request(&browser, port, &remote)?, "direct");
+    lib.prefs.dns.hosts.clear();
+    binding.paused = true;
+    lib.route(binding)?;
+    core.apply(lib.live_profile()?, lib.selection()?)?;
+    assert_eq!(request(&browser, port, &remote)?, "one");
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires scripts/prepare-concord.sh and macOS process lookup"]
 fn two_apps_two_nodes_and_direct_fallback() -> Result<()> {
     let peers = Peers::start()?;
     let root = tempfile::tempdir()?;
@@ -265,7 +425,7 @@ fn two_apps_two_nodes_and_direct_fallback() -> Result<()> {
     library.reconcile()?;
     let mut core = Core::launch()?;
     core.apply(library.profile(port)?, library.selection()?)?;
-    core.listen(port)?;
+    core.listen()?;
     let _ = core.connections()?;
     for (app, expected) in apps.iter().zip(["one", "two", "direct"]) {
         assert_eq!(request(app, port, &url)?, expected, "{}", app.display());
@@ -320,7 +480,8 @@ fn two_apps_two_nodes_and_direct_fallback() -> Result<()> {
     TcpListener::bind((Ipv4Addr::LOCALHOST, port)).context("listener leaked")?;
     let mut tester = Core::launch()?;
     tester.apply(library.profile(0)?, library.selection()?)?;
-    let times = tester.delays(
+    tester.call("usage.take", json!({}))?;
+    let times = tester.client().delays(
         &["n1".into(), "n2".into()],
         &Probe {
             url: url.clone(),
@@ -329,8 +490,11 @@ fn two_apps_two_nodes_and_direct_fallback() -> Result<()> {
     )?;
     assert!(times.iter().all(|(_, ms)| *ms > 0), "{times:?}");
     let origin = format!("http://127.0.0.1:{}", peers.ports[0]);
-    let speed = speed::measure(library, "n2".into(), &Default::default(), &origin)?;
-    assert!(speed.rate.down > 0 && speed.rate.up > 0);
+    let speed = speed::measure(&tester.client(), "n2", &origin)?;
+    assert!(speed.down > 0 && speed.up > 0);
+    let ledger = tester.call("usage.take", json!({}))?;
+    assert!(ledger["entries"].as_array().unwrap().is_empty());
+    assert!(tester.connections()?.is_empty());
     Ok(())
 }
 
@@ -475,7 +639,7 @@ fn group_kinds_and_ordered_rules_are_accepted_and_route_live() -> Result<()> {
     lib.prefs.probe.url = url.clone();
     let profile = |lib: &Library| lib.profile(port);
     core.apply(profile(&lib)?, lib.selection()?)?;
-    core.listen(port)?;
+    core.listen()?;
     let dir = tempfile::tempdir()?;
     let app = client(dir.path(), "Demo")?;
     assert_eq!(request(&app, port, &url)?, "one");
@@ -514,12 +678,22 @@ fn cancelling_an_unresponsive_measurement_preserves_the_main_session() -> Result
     lib.reconcile()?;
     let id = lib.prefs.selected.clone().unwrap();
     let mut primary = Core::launch()?;
-    primary.apply(lib.profile(0)?, lib.selection()?)?;
+    lib.prefs.port = mixed_port()?;
+    primary.apply(lib.live_profile()?, lib.selection()?)?;
+    primary.observe(None)?;
+    primary.listen()?;
+    let source =
+        super::diagnostics::Source::new(Some(&mut primary), &lib, std::slice::from_ref(&id))?;
+    assert!(matches!(source, super::diagnostics::Source::Live(_)));
     let (finished, result) = mpsc::channel();
     let cancellation = Arc::new(concord::Cancellation::default());
     let stop = cancellation.clone();
     thread::spawn(move || {
-        let _ = finished.send(speed::measure(lib, id, &stop, "http://127.0.0.1:8081"));
+        let _ = finished.send(
+            source
+                .open(&stop)
+                .and_then(|probes| speed::measure(&probes.client, &id, "http://127.0.0.1:8081")),
+        );
     });
     stalled.set_nonblocking(true)?;
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
@@ -539,8 +713,14 @@ fn cancelling_an_unresponsive_measurement_preserves_the_main_session() -> Result
         );
         thread::sleep(Duration::from_millis(5));
     };
+    // The same authenticated channel must still serve a later request while
+    // the measurement has not received a single byte from the proxy.
+    assert!(primary.connections()?.is_empty());
+    primary.call("config.patch", json!({"mode":"direct"}))?;
     cancellation.cancel();
     assert!(result.recv_timeout(Duration::from_secs(4))?.is_err());
+    assert_eq!(primary.call("config.general", json!({}))?["mode"], "direct");
+    TcpStream::connect((Ipv4Addr::LOCALHOST, lib.prefs.port))?;
     assert!(primary.is_alive());
     primary.call("proxy.groups", json!({}))?;
     Ok(())
@@ -592,8 +772,8 @@ fn apps_choose_nested_groups_without_chaining_or_stealing_each_others_routes() -
     lib.reconcile()?;
     let mut core = Core::launch()?;
     core.apply(lib.live_profile()?, lib.selection()?)?;
-    core.listen(lib.prefs.port)?;
-    for (app, expected) in apps.iter().zip(["one", "two", "two", "one"]) {
+    core.listen()?;
+    for (app, expected) in apps.iter().zip(["direct", "two", "two", "one"]) {
         assert_eq!(request(app, lib.prefs.port, &url)?, expected);
     }
     assert_eq!(request_via(&apps[0], dedicated, &url, "socks5")?, "two");
@@ -647,7 +827,7 @@ fn reviewed_subscription_routes_a_shared_port_through_forward_references() -> Re
     assert_eq!(lib.prefs.groups.len(), 3);
     let port = mixed_port()?;
     core.apply(lib.profile(port)?, lib.selection()?)?;
-    core.listen(port)?;
+    core.listen()?;
     assert_eq!(request(&app, port, &url)?, "two");
     Ok(())
 }
@@ -688,7 +868,7 @@ fn offline_geography_and_reviewed_rule_sets_choose_real_exits() -> Result<()> {
     lib.apply_plan(&id, &plan, true)?;
     let port = mixed_port()?;
     core.apply(lib.profile(port)?, lib.selection()?)?;
-    core.listen(port)?;
+    core.listen()?;
     for (host, label) in [
         ("chatgpt.com", "two"),
         ("8.8.8.8", "one"),
@@ -755,7 +935,7 @@ fn pausing_a_leaf_blocks_direct_pins_and_keeps_parent_groups_usable() -> Result<
     let app = client(dir.path(), "Other")?;
     let url = format!("http://127.0.0.1:{}/check", peers.ports[0]);
     core.apply(lib.live_profile()?, lib.selection()?)?;
-    core.listen(lib.prefs.port)?;
+    core.listen()?;
     assert_eq!(request(&app, lib.prefs.port, &url)?, "one");
     lib.batch(vec![ids[0].clone()], BatchAction::Pause)?;
     lib.reconcile()?;
@@ -814,8 +994,11 @@ fn a_failed_connection_is_observable_even_after_it_has_disappeared() -> Result<(
     lib.reconcile()?;
     let mut core = Core::launch()?;
     core.apply(lib.live_profile()?, lib.selection()?)?;
-    core.observe()?;
-    core.listen(lib.prefs.port)?;
+    let (tx, wake) = std::sync::mpsc::channel();
+    core.observe(Some(Arc::new(move || {
+        let _ = tx.send(());
+    })))?;
+    core.listen()?;
     let mut socket = TcpStream::connect((Ipv4Addr::LOCALHOST, lib.prefs.port))?;
     socket.set_read_timeout(Some(Duration::from_secs(3)))?;
     write!(
@@ -823,40 +1006,27 @@ fn a_failed_connection_is_observable_even_after_it_has_disappeared() -> Result<(
         "CONNECT 127.0.0.1:1234 HTTP/1.1\r\nHost: 127.0.0.1:1234\r\n\r\n"
     )?;
     socket.write_all(b"x")?;
-    server.set_nonblocking(true)?;
+    let mut peer = accept_local(&server)?;
     let deadline = std::time::Instant::now() + Duration::from_secs(4);
-    let mut peer = loop {
-        if let Ok((s, _)) = server.accept() {
-            break s;
-        }
-        ensure!(
-            std::time::Instant::now() < deadline,
-            "missing upstream request"
-        );
-        thread::sleep(Duration::from_millis(10));
-    };
-    peer.set_read_timeout(Some(Duration::from_secs(2)))?;
     let mut hello = [0; 3];
     peer.read_exact(&mut hello)?;
     assert_eq!(hello[0], 5);
     peer.write_all(&[5, 255])?;
     drop(peer);
     let failed = loop {
-        assert!(core.connections()?.is_empty());
-        if let Some(flow) = core.journal()?.failures.front() {
+        // No RPC, usage sample or periodic poll between the failure and its
+        // delivery. The reader must replenish its own subscription credits.
+        wake.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))?;
+        if let Some(flow) = core.observations(false).0.failures.front() {
             break flow.clone();
         }
-        ensure!(
-            std::time::Instant::now() < deadline,
-            "failure missing from event stream"
-        );
-        thread::sleep(Duration::from_millis(15));
     };
+    assert!(core.connections()?.is_empty());
     assert!(failed.failure.is_some());
     assert_eq!(failed.chains.first(), lib.prefs.selected.as_ref());
     assert_eq!(failed.destination_port, 1234);
     core.clear_events();
-    assert!(core.journal()?.failures.is_empty());
+    assert!(core.observations(false).0.failures.is_empty());
     Ok(())
 }
 
@@ -888,8 +1058,8 @@ fn custom_hosts_are_resolved_in_concord_without_a_system_dns_listener() -> Resul
     lib.reconcile()?;
     let mut core = Core::launch()?;
     core.apply(lib.profile(port)?, lib.selection()?)?;
-    core.observe()?;
-    core.listen(port)?;
+    core.observe(None)?;
+    core.listen()?;
     // dns.query goes to upstream resolvers. A real direct request exercises
     // the separate Hosts lookup. The local UDP socket has no responder yet.
     let url = format!("http://unique.example.test:{}/", peers.ports[0]);
@@ -938,5 +1108,61 @@ fn documented_delin_example_is_recognized_and_compiles_without_starting_a_listen
     lib.merge_feed(source);
     lib.apply_plan(&id, &plan, true)?;
     core.apply(lib.profile(0)?, lib.selection()?)?;
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires scripts/prepare-concord.sh"]
+fn rejected_updates_keep_existing_flows_routes_and_all_old_ports() -> Result<()> {
+    let port = mixed_port()?;
+    let replacement = mixed_port()?;
+    let busy = bind()?;
+    let endpoint = bind()?;
+    let addr = endpoint.local_addr()?;
+    let mut core = Core::launch()?;
+    let original = json!({"mixed-port":port,"mode":"direct","rules":["MATCH,DIRECT"]});
+    core.apply(original.clone(), json!({}))?;
+    core.listen()?;
+    let mut stream = BufReader::new(TcpStream::connect((Ipv4Addr::LOCALHOST, port))?);
+    stream
+        .get_ref()
+        .set_read_timeout(Some(Duration::from_secs(2)))?;
+    write!(
+        stream.get_mut(),
+        "CONNECT {addr} HTTP/1.1\r\nHost: {addr}\r\n\r\nA"
+    )?;
+    let mut line = String::new();
+    stream.read_line(&mut line)?;
+    ensure!(line.contains("200"));
+    while line != "\r\n" {
+        line.clear();
+        ensure!(stream.read_line(&mut line)? > 0);
+    }
+    let mut peer = accept_local(&endpoint)?;
+    peer.set_read_timeout(Some(Duration::from_secs(2)))?;
+    let mut byte = [0];
+    peer.read_exact(&mut byte)?;
+    assert_eq!(byte[0], b'A');
+    let mut next = json!({"mixed-port":replacement,"mode":"rule","rules":["MATCH,REJECT"],
+        "listeners":[{"name":"occupied","type":"mixed","listen":"127.0.0.1","port":busy.local_addr()?.port(),"udp":false}]});
+    let error = core.apply(next.clone(), json!({})).unwrap_err();
+    assert!(error.to_string().contains("已被占用"));
+    // A successful earlier bind in this rejected set must have been released.
+    TcpListener::bind((Ipv4Addr::LOCALHOST, replacement))?;
+    next["listeners"] = json!([]);
+    next["proxies"] =
+        json!([{"name":"bad","type":"no-such-protocol","password":"private-sentinel"}]);
+    let rejected = core.apply(next.clone(), json!({})).unwrap_err();
+    assert!(!format!("{rejected:#}").contains("private-sentinel"));
+    assert_eq!(core.call("config.general", json!({}))?["mode"], "direct");
+    TcpStream::connect((Ipv4Addr::LOCALHOST, port))?;
+    stream.get_mut().write_all(b"B")?;
+    peer.read_exact(&mut byte)?;
+    assert_eq!(byte[0], b'B');
+    next["proxies"] = json!([]);
+    core.apply(next, json!({}))?;
+    assert_eq!(core.call("config.general", json!({}))?["mode"], "rule");
+    TcpStream::connect((Ipv4Addr::LOCALHOST, replacement))?;
+    assert!(TcpStream::connect((Ipv4Addr::LOCALHOST, port)).is_err());
     Ok(())
 }

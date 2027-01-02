@@ -65,12 +65,36 @@ pub(super) enum Stream {
 pub(super) struct Events {
     pub(super) journal: Arc<Journal>,
     pub(super) streams: Vec<(u64, Stream)>,
-    pub(super) watching: bool,
+    dirty: bool,
+    live: std::collections::HashMap<u64, Connection>,
 }
 
 impl Events {
-    /// Return the subscription to credit. The worker is the sole reader and
-    /// never starts another RPC until the pending response has been consumed.
+    pub(super) fn subscribe(&mut self, kind: Stream, reply: &mut Value) -> anyhow::Result<()> {
+        let sub = reply["sub"]
+            .as_u64()
+            .ok_or_else(|| anyhow::anyhow!("内核未返回订阅编号"))?;
+        if kind == Stream::Connections {
+            let snapshot: Vec<Connection> =
+                serde_json::from_value(reply["snapshot"]["connections"].take())?;
+            self.live = snapshot.into_iter().map(|c| (c.id, c)).collect();
+        }
+        self.streams.push((sub, kind));
+        Ok(())
+    }
+
+    // Coalesce to at most one notification waiting on the worker queue.
+    pub(super) fn mark_dirty(&mut self) -> bool {
+        !std::mem::replace(&mut self.dirty, true)
+    }
+    pub(super) fn take(&mut self, live: bool) -> (Arc<Journal>, Option<Vec<Connection>>) {
+        self.dirty = false;
+        (
+            self.journal.clone(),
+            live.then(|| self.live.values().cloned().collect()),
+        )
+    }
+
     pub(super) fn accept(&mut self, params: &mut Value) -> Option<u64> {
         let sub = params["sub"].as_u64()?;
         let stream = self.streams.iter().find(|(id, _)| *id == sub)?.1;
@@ -86,7 +110,7 @@ impl Events {
         if let Some(events) = params["data"].as_array_mut() {
             for event in events {
                 match stream {
-                    Stream::Connections => journal.delta(event),
+                    Stream::Connections => journal.delta(event, &mut self.live),
                     Stream::Dns => journal.dns_event(event),
                     Stream::Warnings => journal.log(event),
                 }
@@ -97,13 +121,14 @@ impl Events {
 }
 
 impl Journal {
-    fn delta(&mut self, event: &mut Value) {
+    fn delta(&mut self, event: &mut Value, live: &mut std::collections::HashMap<u64, Connection>) {
         if let Some(opened) = event["opened"].as_array_mut() {
             for entry in opened {
                 let Ok(flow) = serde_json::from_value::<Connection>(entry.take()) else {
                     self.lost = self.lost.saturating_add(1);
                     continue;
                 };
+                live.insert(flow.id, flow.clone());
                 let flow = Arc::new(flow);
                 if flow.failure.is_some() {
                     record(&mut self.failures, flow.clone(), FAILURES);
@@ -111,17 +136,24 @@ impl Journal {
                 record(&mut self.recent, flow, HISTORY);
             }
         }
-        // Counters are requested only on close. A short request's final totals
-        // arrive in the same batch as its opening record.
         if let Some(counters) = event["counters"].as_array() {
             for c in counters {
-                if let Some(id) = c["id"].as_u64()
-                    && let Some(old) = self.recent.iter_mut().find(|f| f.id == id)
-                {
-                    let flow = Arc::make_mut(old);
+                let Some(id) = c["id"].as_u64() else { continue };
+                let update = |flow: &mut Connection| {
                     flow.upload = c["upload"].as_u64().unwrap_or(flow.upload);
                     flow.download = c["download"].as_u64().unwrap_or(flow.download);
+                };
+                if let Some(flow) = live.get_mut(&id) {
+                    update(flow);
                 }
+                if let Some(flow) = self.recent.iter_mut().find(|f| f.id == id) {
+                    update(Arc::make_mut(flow));
+                }
+            }
+        }
+        if let Some(closed) = event["closed"].as_array() {
+            for id in closed.iter().filter_map(Value::as_u64) {
+                live.remove(&id);
             }
         }
     }

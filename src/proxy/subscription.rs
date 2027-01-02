@@ -178,12 +178,13 @@ pub(super) fn import(input: Import, core: &mut Core, library: &Library) -> Resul
         .collect();
     ensure!(!nodes.is_empty(), "所有节点均未通过 Concord 验证");
     let skipped = total - nodes.len();
-    let plan = super::Plan::parse(
+    let plan = super::Plan::parse_with_core(
         &id,
         &nodes,
         groups.as_array().map(Vec::as_slice).unwrap_or_default(),
         rules.as_array().map(Vec::as_slice).unwrap_or_default(),
         &providers,
+        core,
     );
     let meta = Metadata {
         updated_at: chrono::Local::now().timestamp(),
@@ -324,30 +325,13 @@ pub(super) fn safe_node(value: &Value) -> bool {
     let Some(kind) = value["type"].as_str() else {
         return false;
     };
-    // Only outbound node types. Ignore virtual targets, mesh configuration,
-    // local file references and dependencies on external chains or scripts.
-    matches!(
-        kind,
-        "ss" | "ssr"
-            | "vmess"
-            | "vless"
-            | "trojan"
-            | "hysteria"
-            | "hysteria2"
-            | "tuic"
-            | "anytls"
-            | "socks5"
-            | "http"
-            | "snell"
-            | "wireguard"
-            | "mieru"
-            | "naive"
-            | "shadowquic"
-            | "masque"
-            | "gost-relay"
-    ) && value["server"].as_str().is_some_and(|s| {
-        !s.is_empty() && !s.contains(['/', '@', '?', '#']) && !s.chars().any(char::is_control)
-    }) && safe_fields(value)
+    // Protocol list comes from Concord's authoritative catalog; Starter keeps
+    // strict ownership of server sanity checks and unsafe-field restrictions.
+    super::node::is_supported_outbound(kind)
+        && value["server"].as_str().is_some_and(|s| {
+            !s.is_empty() && !s.contains(['/', '@', '?', '#']) && !s.chars().any(char::is_control)
+        })
+        && safe_fields(value)
 }
 
 fn safe_fields(value: &Value) -> bool {
@@ -634,7 +618,12 @@ proxies:
         let config = library.profile(0)?;
         assert_eq!(config["mixed-port"], 0);
         assert_eq!(config["allow-lan"], false);
-        assert_eq!(config["rules"], json!(["MATCH,DIRECT"]));
+        assert_eq!(library.prefs.unmatched, super::super::Target::Smart);
+        assert!(library.prefs.network_rules.is_empty());
+        assert_eq!(
+            config["rules"].as_array().unwrap().last(),
+            Some(&json!("MATCH,Starter"))
+        );
         assert!(config.get("tun").is_none() && config.get("external-controller").is_none());
         core.apply(config, library.selection()?)?;
         Ok(())

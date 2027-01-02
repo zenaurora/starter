@@ -48,180 +48,147 @@ pub enum Event {
     },
 }
 
-/// One worker owns the file-name cache and serializes disk work. Typing never
-/// creates an OS thread per query; superseded requests are canceled before scanning.
+/// One thread serializes scans. Both queues are bounded, including when
+/// the launcher stops consuming results while a search is being cancelled.
 pub fn start() -> (Sender<Command>, Receiver<Event>) {
     let (sender, commands) = async_channel::bounded(8);
     let (events, receiver) = async_channel::bounded(32);
     thread::Builder::new()
         .name("starter-search".into())
         .spawn(move || {
-            let mut cached_roots: Option<Vec<PathBuf>> = None;
-            let mut index = FileIndex::default();
+            let mut worker = Worker {
+                files: None,
+                events,
+            };
             while let Ok(command) = commands.recv_blocking() {
-                match command {
-                    Command::ReleaseFileIndex => {
-                        cached_roots = None;
-                        index = FileIndex::default();
-                    }
-                    command @ (Command::Apps { generation } | Command::Refresh { generation }) => {
-                        // Routine application scans must leave hot file searches alone.
-                        if matches!(command, Command::Refresh { .. }) {
-                            cached_roots = None;
-                            index = FileIndex::default();
-                        }
-                        let catalog = catalog::discover();
-                        let uninstall_targets = uninstall::discover(&catalog);
-                        if events
-                            .send_blocking(Event::Apps {
-                                generation,
-                                catalog,
-                                uninstall_targets,
-                            })
-                            .is_err()
-                        {
-                            break;
-                        }
-                    }
-                    Command::Search {
-                        generation,
-                        query,
-                        roots,
-                        cancelled,
-                    } => {
-                        // Content scans read files on every query, so debounce them.
-                        // Filename ranking uses the warm index without a 50 ms delay.
-                        if cancelled.load(Ordering::Relaxed) {
-                            // 如果被取消了，直接跳过本次循环
-                            continue;
-                        }
-                        if query.mode == Mode::Content {
-                            // 文件内容搜索是很慢的，所以需要等一等
-                            thread::sleep(Duration::from_millis(50));
-                        }
-                        if cancelled.load(Ordering::Relaxed) {
-                            continue;
-                        }
-                        let (roots, term) = match search_targets(&query, &roots) {
-                            Ok(targets) => targets,
-                            Err(status) => {
-                                let _ = events.send_blocking(Event::Done { generation, status });
-                                continue;
-                            }
-                        };
-                        match query.mode {
-                            Mode::Files => {
-                                if cached_roots.as_ref() != Some(&roots) {
-                                    // Drop the previous path set before constructing another large index.
-                                    cached_roots = None;
-                                    index = FileIndex::default();
-                                    let next = search::file_index(&roots, &cancelled);
-                                    if cancelled.load(Ordering::Relaxed) {
-                                        continue;
-                                    }
-                                    index = next;
-                                    cached_roots = Some(roots);
-                                }
-                                let Some(candidates) = index.search(term, &cancelled) else {
-                                    continue;
-                                };
-                                if cancelled.load(Ordering::Relaxed) {
-                                    continue;
-                                }
-                                let status = format!(
-                                    "已扫描 {} 个文件与目录{}{}",
-                                    index.len(),
-                                    if index.truncated {
-                                        "，已达 100,000 项上限"
-                                    } else {
-                                        ""
-                                    },
-                                    if index.skipped > 0 {
-                                        format!("，跳过 {} 项", index.skipped)
-                                    } else {
-                                        String::new()
-                                    }
-                                );
-                                if events
-                                    .send_blocking(Event::Results {
-                                        generation,
-                                        candidates,
-                                    })
-                                    .is_err()
-                                {
-                                    break;
-                                }
-                                if events
-                                    .send_blocking(Event::Done { generation, status })
-                                    .is_err()
-                                {
-                                    break;
-                                }
-                            }
-                            Mode::Content => {
-                                if term.is_empty() {
-                                    let _ = events.send_blocking(Event::Done {
-                                        generation,
-                                        status:
-                                            "输入要查找的文本；支持纯文本文件，不解析 PDF 或 Office"
-                                                .into(),
-                                    });
-                                    continue;
-                                }
-                                let result = search::content_search(
-                                    &roots,
-                                    term,
-                                    &cancelled,
-                                    |candidates| {
-                                        events
-                                            .send_blocking(Event::Results {
-                                                generation,
-                                                candidates,
-                                            })
-                                            .is_ok()
-                                    },
-                                );
-                                if cancelled.load(Ordering::Relaxed) {
-                                    continue;
-                                }
-                                let status = match result {
-                                    Ok(ContentSummary { skipped, limited }) => format!(
-                                        "搜索完成{}{}",
-                                        if limited {
-                                            "，最多显示 100 条命中"
-                                        } else {
-                                            ""
-                                        },
-                                        if skipped > 0 {
-                                            format!(
-                                                "，跳过 {skipped} 项（二进制、编码、大小或权限）"
-                                            )
-                                        } else {
-                                            String::new()
-                                        }
-                                    ),
-                                    Err(error) => format!("搜索失败：{error:#}"),
-                                };
-                                if events
-                                    .send_blocking(Event::Done { generation, status })
-                                    .is_err()
-                                {
-                                    break;
-                                }
-                            }
-                            Mode::Apps
-                            | Mode::Uninstall
-                            | Mode::Clipboard
-                            | Mode::System
-                            | Mode::Reminders
-                            | Mode::Monitor => {}
-                        }
-                    }
+                if worker.handle(command, catalog::discover).is_err() {
+                    break;
                 }
             }
         })
         .expect("Cannot start the search worker");
     (sender, receiver)
+}
+
+struct Worker {
+    // Keep the snapshot and its key together. Neither can outlive the other.
+    files: Option<(Vec<PathBuf>, FileIndex)>,
+    events: Sender<Event>,
+}
+
+impl Worker {
+    fn handle(&mut self, command: Command, scan: fn() -> Catalog) -> Result<(), ()> {
+        match command {
+            Command::ReleaseFileIndex => self.files = None,
+            Command::Apps { generation } | Command::Refresh { generation } => {
+                if matches!(command, Command::Refresh { .. }) {
+                    self.files = None;
+                }
+                let catalog = scan();
+                let uninstall_targets = uninstall::discover(&catalog);
+                self.events
+                    .send_blocking(Event::Apps {
+                        generation,
+                        catalog,
+                        uninstall_targets,
+                    })
+                    .map_err(|_| ())?;
+            }
+            Command::Search {
+                generation,
+                query,
+                roots,
+                cancelled,
+            } => {
+                if cancelled.load(Ordering::Relaxed) {
+                    return Ok(());
+                }
+                // Debounce content scans only. Warm filename searches should
+                // never pay for a disk scan or its timer on every keystroke.
+                if query.mode == Mode::Content {
+                    thread::sleep(Duration::from_millis(50));
+                }
+                if !cancelled.load(Ordering::Relaxed)
+                    && let Some(status) = self.search(generation, &query, &roots, &cancelled)
+                    && !cancelled.load(Ordering::Relaxed)
+                {
+                    self.events
+                        .send_blocking(Event::Done { generation, status })
+                        .map_err(|_| ())?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn search(
+        &mut self,
+        generation: u64,
+        query: &Query,
+        configured: &[PathBuf],
+        cancelled: &AtomicBool,
+    ) -> Option<String> {
+        let (roots, term) = match search_targets(query, configured) {
+            Ok(targets) => targets,
+            Err(status) => return Some(status),
+        };
+        let emit = |candidates| {
+            self.events
+                .send_blocking(Event::Results {
+                    generation,
+                    candidates,
+                })
+                .is_ok()
+        };
+        match query.mode {
+            Mode::Files => {
+                if self.files.as_ref().is_none_or(|(old, _)| old != &roots) {
+                    // Drop the old index before building its replacement. Never
+                    // publish a partially scanned root set after cancellation.
+                    self.files = None;
+                    let index = search::file_index(&roots, cancelled);
+                    if cancelled.load(Ordering::Relaxed) {
+                        return None;
+                    }
+                    self.files = Some((roots, index));
+                }
+                let (_, index) = self.files.as_ref()?;
+                let candidates = index.search(term, cancelled)?;
+                if !emit(candidates) {
+                    return None;
+                }
+                let mut status = format!("已扫描 {} 个文件与目录", index.len());
+                if index.truncated {
+                    status.push_str("，已达 100,000 项上限");
+                }
+                if index.skipped > 0 {
+                    status.push_str(&format!("，跳过 {} 项", index.skipped));
+                }
+                Some(status)
+            }
+            Mode::Content if term.is_empty() => {
+                Some("输入要查找的文本；支持纯文本文件，不解析 PDF 或 Office".into())
+            }
+            Mode::Content => Some(
+                match search::content_search(&roots, term, cancelled, emit) {
+                    Ok(ContentSummary { skipped, limited }) => {
+                        let mut status = "搜索完成".to_owned();
+                        if limited {
+                            status.push_str("，最多显示 100 条命中");
+                        }
+                        if skipped > 0 {
+                            status.push_str(&format!(
+                                "，跳过 {skipped} 项（二进制、编码、大小或权限）"
+                            ));
+                        }
+                        status
+                    }
+                    Err(error) => format!("搜索失败：{error:#}"),
+                },
+            ),
+            _ => None,
+        }
+    }
 }
 
 fn search_targets<'a>(
@@ -334,6 +301,81 @@ mod tests {
                     thread::sleep(Duration::from_millis(1));
                 }
                 Err(error) => panic!("worker stopped: {error}"),
+            }
+        }
+    }
+
+    use proptest::prelude::*;
+
+    proptest! {
+        #![proptest_config(ProptestConfig::with_cases(24))]
+        #[test]
+        fn cache_matches_the_last_completed_scan_across_command_sequences(
+            ops in prop::collection::vec(0u8..7, 4..24)
+        ) {
+            let dirs = [tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()];
+            let (events, receiver) = async_channel::bounded(4);
+            let mut worker = Worker {
+                files: None,
+                events,
+            };
+            let mut current = 0;
+            let mut counts = [0usize; 2];
+            let mut snapshot = None;
+            for (step, op) in ops.into_iter().enumerate() {
+                let generation = step as u64;
+                // Mutate the source before every lookup to distinguish reuse
+                // from an accidental rescan of the same roots.
+                let root = dirs[current].path();
+                std::fs::write(root.join(format!("file-{step}")), "").unwrap();
+                counts[current] += 1;
+                let command = match op {
+                    0 => Some(Command::Apps { generation }),
+                    1 => {
+                        snapshot = None;
+                        Some(Command::Refresh { generation })
+                    }
+                    2 => {
+                        snapshot = None;
+                        Some(Command::ReleaseFileIndex)
+                    }
+                    3 => {
+                        current ^= 1;
+                        snapshot = None;
+                        None
+                    }
+                    4 => Some(Command::Search {
+                        generation,
+                        query: Query::parse("/f"),
+                        roots: vec![dirs[1 - current].path().to_owned()],
+                        cancelled: Arc::new(AtomicBool::new(true)),
+                    }),
+                    _ => None,
+                };
+                if let Some(command) = command {
+                    worker.handle(command, Catalog::default).unwrap();
+                }
+                let root = dirs[current].path().to_owned();
+                worker
+                    .handle(
+                        Command::Search {
+                            generation,
+                            query: Query::parse("/f"),
+                            roots: vec![root.clone()],
+                            cancelled: Arc::default(),
+                        },
+                        Catalog::default,
+                    )
+                    .unwrap();
+                let hits: Vec<_> = std::iter::from_fn(|| receiver.try_recv().ok())
+                    .filter_map(|e| match e {
+                        Event::Results { candidates, .. } => Some(candidates),
+                        _ => None,
+                    })
+                    .flatten()
+                    .collect();
+                prop_assert_eq!(hits.len(), *snapshot.get_or_insert(counts[current]));
+                prop_assert!(hits.iter().all(|hit| hit.path.starts_with(&root)));
             }
         }
     }

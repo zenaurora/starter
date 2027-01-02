@@ -2,10 +2,26 @@ use super::*;
 use gpui_kit::base::Disableable;
 
 impl Launcher {
+    // Toggling a favorite reorders the current search. It must preserve
+    // matching commands and learned preferences just like a keystroke.
+    pub(super) fn rank_applications(&mut self) {
+        let commands = if self.query.text.is_empty() {
+            &[][..]
+        } else {
+            system_commands::candidates()
+        };
+        self.results = search::rank_apps(
+            self.candidates.iter().chain(commands),
+            &self.query.text,
+            &self.history.entries,
+            &self.config.favorites,
+        );
+    }
+
     pub(super) fn search(&mut self, cx: &mut Context<Self>) {
         self.cancelled.store(true, Ordering::Relaxed);
         self.cancelled = Arc::new(AtomicBool::new(false));
-        self.generation += 1;
+        self.generation = self.generation.wrapping_add(1);
         self.query = Query::parse(&self.input.read(cx).value());
         if self.query.mode != Mode::Monitor {
             self.monitor_actions = None;
@@ -42,17 +58,7 @@ impl Launcher {
                 cx.notify();
                 return;
             }
-            let commands = if self.query.text.is_empty() {
-                &[][..]
-            } else {
-                system_commands::candidates()
-            };
-            self.results = search::rank_apps(
-                self.candidates.iter().chain(commands),
-                &self.query.text,
-                &self.history.entries,
-                &self.config.favorites,
-            );
+            self.rank_applications();
             self.status = format!(
                 "{} 个应用{}",
                 self.catalog.apps.len(),
@@ -124,17 +130,10 @@ impl Launcher {
         cx.notify();
     }
 
-    /// The launcher and monitor preview share one row, including its hit targets.
+    /// Pure inline search modes (every button keeps focus in the search bar).
+    /// Full-screen workspaces (`代理`, `工作台`, `软件更新`, `提醒`, `设置`) live in the header.
     pub(super) fn launcher_navigation(&self, cx: &Context<Self>) -> Div {
         let theme = cx.theme();
-        let nav_button = |icon: IconName, label: &'static str| {
-            Button::new(label)
-                .icon(icon)
-                .label(label)
-                .ghost()
-                .small()
-                .text_color(theme.muted_foreground)
-        };
         let modes = [
             (Mode::Apps, IconName::AppWindow, "全部"),
             (Mode::Files, IconName::FolderSearch, "文件"),
@@ -142,42 +141,43 @@ impl Launcher {
             (Mode::Clipboard, IconName::Clipboard, "剪贴板"),
             (Mode::Uninstall, IconName::Trash, "卸载"),
             (Mode::System, IconName::Settings2, "系统"),
-            (Mode::Reminders, IconName::Clock, "提醒"),
             (Mode::Monitor, IconName::Activity, "监控"),
         ];
         div()
-            .px_3()
-            .py_2()
+            .mx_4()
+            .mt_2()
+            .mb_1p5()
+            .p_1()
+            .rounded_lg()
+            .bg(theme.muted.opacity(0.65))
             .flex_shrink_0()
             .flex()
             .items_center()
             .gap_1()
-            .justify_between()
             .children(modes.map(|(mode, icon, label)| {
-                nav_button(icon, label)
-                    .when(self.query.mode == mode, |button| {
-                        button.bg(theme.accent).text_color(theme.primary)
+                let active = self.query.mode == mode;
+                Button::new(label)
+                    .icon(icon)
+                    .label(label)
+                    .ghost()
+                    .small()
+                    .flex_1()
+                    .text_color(if active {
+                        theme.primary
+                    } else {
+                        theme.muted_foreground
+                    })
+                    .when(active, |button| {
+                        button
+                            .bg(theme.background)
+                            .border_1()
+                            .border_color(theme.border.opacity(0.75))
+                            .font_weight(FontWeight::MEDIUM)
                     })
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        if mode == Mode::Reminders {
-                            this.open_reminders("", window, cx);
-                        } else {
-                            this.select_mode(mode, window, cx);
-                        }
+                        this.select_mode(mode, window, cx);
                     }))
             }))
-            // Opening the panel through the menu action preserves the search on Esc.
-            .child(
-                nav_button(IconName::Globe, "代理")
-                    .tooltip("网络代理 · /proxy")
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.shell_event(
-                            ShellEvent::Proxy(platform::ProxyAction::Open),
-                            window,
-                            cx,
-                        );
-                    })),
-            )
     }
 
     pub(super) fn select_mode(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
@@ -191,14 +191,18 @@ impl Launcher {
             input.focus(window, cx);
         });
         self.search(cx);
+        self.sync_window_size(window, cx);
+    }
+
+    pub(super) fn due_reminder_count(&self) -> usize {
+        self.reminder_entries
+            .iter()
+            .filter(|e| e.state == reminders::State::Due)
+            .count()
     }
 
     pub(super) fn reminder_badge(&self) -> String {
-        let due = self
-            .reminder_entries
-            .iter()
-            .filter(|e| e.state == reminders::State::Due)
-            .count();
+        let due = self.due_reminder_count();
         if due == 0 {
             "提醒".into()
         } else {
@@ -421,13 +425,26 @@ impl Launcher {
                 div()
                     .w(px(520.))
                     .p_6()
+                    .rounded_xl()
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.muted.opacity(0.45))
                     .flex()
                     .flex_col()
                     .gap_4()
                     .child(
-                        Icon::new(IconName::Command)
-                            .with_size(px(28.))
-                            .text_color(theme.primary),
+                        div()
+                            .size(px(38.))
+                            .rounded_lg()
+                            .bg(theme.warning.opacity(0.16))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                Icon::new(IconName::TriangleAlert)
+                                    .with_size(px(20.))
+                                    .text_color(theme.warning),
+                            ),
                     )
                     .child(
                         div()

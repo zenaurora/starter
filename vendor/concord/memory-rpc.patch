@@ -1,0 +1,344 @@
+diff --git a/crates/api/src/control/memory.rs b/crates/api/src/control/memory.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/api/src/control/memory.rs
+@@ -0,0 +1,59 @@
++use base64::Engine as _;
++use base64::engine::general_purpose::STANDARD;
++use concord_common::Origin;
++use concord_engine::{ProfileSource, ops};
++use concord_proto::ApiError;
++use concord_proto::types::*;
++use serde_json::Value;
++
++use super::{Control, config::Apply, core_error, data_error};
++
++fn input(params: MemoryDataParams) -> Result<Vec<u8>, ApiError> {
++    STANDARD
++        .decode(params.data)
++        .map_err(|_| ApiError::invalid_field("data", "invalid Base64"))
++}
++
++impl Control {
++    pub(super) async fn config_apply_memory(
++        &self,
++        params: MemoryApplyParams,
++    ) -> Result<ConfigApplyResult, ApiError> {
++        let profile = serde_json::to_vec(&params.profile)
++            .map_err(|_| ApiError::invalid_field("profile", "invalid profile"))?;
++        self.config_apply_with(
++            self.life_ticket()?,
++            Origin::Host,
++            ProfileSource::Ephemeral(profile),
++            ApplySetup {
++                selection: params.selection,
++                ..Default::default()
++            },
++            core_error,
++            Apply::default(),
++        )
++        .await
++    }
++
++    pub(super) async fn convert_subscription_memory(
++        &self,
++        params: MemoryDataParams,
++    ) -> Result<ProxyList, ApiError> {
++        let proxies = ops::convert_proxy_bytes(input(params)?)
++            .await
++            .map_err(data_error)?;
++        Ok(ProxyList {
++            proxies: proxies.into_iter().map(Value::Object).collect(),
++        })
++    }
++
++    pub(super) async fn rule_set_dump_memory(
++        &self,
++        params: MemoryDataParams,
++    ) -> Result<TextResult, ApiError> {
++        let text = ops::dump_rule_set_bytes(input(params)?)
++            .await
++            .map_err(data_error)?;
++        self.text_result(Output::default(), text)
++    }
++}
+diff --git a/crates/api/src/control.rs b/crates/api/src/control.rs
+--- a/crates/api/src/control.rs
++++ b/crates/api/src/control.rs
+@@ -19,6 +19,7 @@
+ mod compose;
+ mod config;
+ mod lifecycle;
++mod memory;
+ pub(crate) mod mesh;
+ mod mitm;
+ mod network;
+diff --git a/crates/engine/src/engine/setup.rs b/crates/engine/src/engine/setup.rs
+--- a/crates/engine/src/engine/setup.rs
++++ b/crates/engine/src/engine/setup.rs
+@@ -166,13 +166,9 @@
+         on_committed: Option<OnCommitted>,
+         admission: PeerAdmission,
+     ) -> Result<Installed, Failure> {
+-        let SetupRequest {
+-            source,
+-            selected,
+-            options,
+-        } = request;
+-        let loads = loads_its_profile(origin, &source);
+-        let (requested, read_in) = self.read_source(ticket, source).await?;
++        let ephemeral = matches!(&request.source, ProfileSource::Ephemeral(_));
++        let loads = loads_its_profile(origin, &request.source);
++        let (requested, read_in) = self.read_source(ticket, request.source).await?;
+         let (state, requested, read_in) = self.admitted_remade(ticket, requested, read_in).await?;
+         let mitm_term = self.mitm.snapshot_active()?;
+         let home = Arc::clone(mitm_term.home());
+@@ -183,7 +179,7 @@
+         let previous = state.as_ref();
+         let replay = matches!(requested, Requested::Replay(_));
+         let host = (&admission.host_ports, &admission.host_controller);
+-        let request = (requested, selected, &options, host);
++        let request = (requested, request.selected, &request.options, host);
+         let (mut plan, held) = self.plan_held(&home, standalone, request).await?;
+         let controller = plan.settle(previous, standalone, loads);
+         let selections = Arc::new(SelectionStore::new());
+@@ -223,8 +219,11 @@
+         peer_ports::refuse_own_ports(applied, &applied.general, controller)?;
+         #[cfg(any(test, feature = "test-support"))]
+         self.pause_after_setup_read().await;
+-        let (save, target, pins) = self
+-            .saving(
++        let (save, target, pins) = if ephemeral {
++            // Even a fallback must leave no header for later patches or selections to update.
++            (Save::Nothing, None, Arc::default())
++        } else {
++            self.saving(
+                 &home,
+                 &mitm_term,
+                 &built,
+@@ -232,7 +231,8 @@
+                 fallback.as_ref(),
+                 plan.accept,
+             )
+-            .await?;
++            .await?
++        };
+         let prepared_mitm = self
+             .mitm
+             .prepare_apply(
+diff --git a/crates/engine/src/engine/source.rs b/crates/engine/src/engine/source.rs
+--- a/crates/engine/src/engine/source.rs
++++ b/crates/engine/src/engine/source.rs
+@@ -60,6 +60,14 @@
+         Ok(match source {
+             ProfileSource::Working => (profile(apply::Source::Working), None),
+             ProfileSource::Started => (Requested::Started, None),
++            // Parse a self-contained body without reading module files or preparing a save.
++            ProfileSource::Ephemeral(bytes) => (
++                profile(apply::Source::Saved {
++                    profile: bytes,
++                    modules: Default::default(),
++                }),
++                None,
++            ),
+             ProfileSource::Text(bytes) => {
+                 let home = self.home_dir()?;
+                 let requested = self.replacement(&home, bytes, None, None, false).await?;
+diff --git a/crates/engine/src/engine.rs b/crates/engine/src/engine.rs
+--- a/crates/engine/src/engine.rs
++++ b/crates/engine/src/engine.rs
+@@ -111,6 +111,8 @@
+     /// A whole profile that replaces the working one once installed. One that is empty or does
+     /// not load changes nothing.
+     Text(Vec<u8>),
++    /// A complete host profile with no working file, replay body or replay target.
++    Ephemeral(Vec<u8>),
+     File(ProfileFile),
+     /// A file that is a host's whole profile, inside the home for a core running elevated. One
+     /// that does not load leaves the built-in default.
+diff --git a/crates/engine/src/ops.rs b/crates/engine/src/ops.rs
+--- a/crates/engine/src/ops.rs
++++ b/crates/engine/src/ops.rs
+@@ -240,6 +240,10 @@
+         &path,
+         concord_common::budget::DEFAULT_RESOURCE_LIMIT,
+     )?;
++    dump_rule_set_bytes(bytes).await
++}
++
++pub async fn dump_rule_set_bytes(bytes: Vec<u8>) -> Result<String, Failure> {
+     on_parse_stack(move || concord_rules::dump_mrs(&bytes))
+         .await?
+         .map_err(|errors| Failure::core(errors.join("\n")))
+@@ -277,6 +281,12 @@
+         share_link::decode_subscription_bytes(&bytes).map_err(Failure::Config)
+     })
+     .await?
++}
++
++pub async fn convert_proxy_bytes(bytes: Vec<u8>) -> Result<Vec<Map>, Failure> {
++    on_parse_stack(move || share_link::decode_subscription_bytes(&bytes))
++        .await?
++        .map_err(Failure::Config)
+ }
+ 
+ pub fn encode_share_links(proxies: &[Map]) -> Vec<String> {
+diff --git a/crates/proto/src/registry.rs b/crates/proto/src/registry.rs
+--- a/crates/proto/src/registry.rs
++++ b/crates/proto/src/registry.rs
+@@ -132,6 +132,7 @@
+             { kind: unary, fun: debug_crash, name: "debug.crash", exec: Concurrent, params: $crate::types::Empty, result: $crate::types::Empty, event: (), policy: None, cap: Debug }
+ 
+             { kind: unary, fun: config_apply, name: "config.apply", exec: Serial, params: $crate::types::ConfigApplyParams, result: $crate::types::ConfigApplyResult, event: (), policy: None, cap: None }
++            { kind: unary, fun: config_apply_memory, name: "config.applyMemory", exec: Serial, params: $crate::types::MemoryApplyParams, result: $crate::types::ConfigApplyResult, event: (), policy: None, cap: None }
+             { kind: unary, fun: config_compose, name: "config.compose", exec: Serial, params: $crate::types::ConfigComposeParams, result: $crate::types::ConfigApplyResult, event: (), policy: None, cap: None }
+             { kind: unary, fun: config_patch, name: "config.patch", exec: Serial, params: $crate::types::ConfigPatchParams, result: $crate::types::ChangeSeq, event: (), policy: None, cap: None }
+             { kind: unary, fun: config_general, name: "config.general", exec: Concurrent, params: $crate::types::Empty, result: $crate::types::GeneralState, event: (), policy: None, cap: None }
+@@ -154,6 +155,7 @@
+             { kind: unary, fun: validate_proxies, name: "validate.proxies", exec: Concurrent, params: $crate::types::ValidateProxiesParams, result: $crate::types::IssueList, event: (), policy: None, cap: None }
+             { kind: unary, fun: validate_filters, name: "validate.filters", exec: Concurrent, params: $crate::types::ValidateFiltersParams, result: $crate::types::IssueList, event: (), policy: None, cap: None }
+             { kind: unary, fun: convert_subscription, name: "convert.subscription", exec: Concurrent, params: $crate::types::ConvertSubscriptionParams, result: $crate::types::ProxyList, event: (), policy: None, cap: None }
++            { kind: unary, fun: convert_subscription_memory, name: "convert.subscriptionMemory", exec: Concurrent, params: $crate::types::MemoryDataParams, result: $crate::types::ProxyList, event: (), policy: None, cap: None }
+             { kind: unary, fun: convert_encode_links, name: "convert.encodeLinks", exec: Concurrent, params: $crate::types::EncodeLinksParams, result: $crate::types::LinkList, event: (), policy: None, cap: None }
+             { kind: unary, fun: convert_decode_links, name: "convert.decodeLinks", exec: Concurrent, params: $crate::types::DecodeLinksParams, result: $crate::types::DecodedLinks, event: (), policy: None, cap: None }
+ 
+@@ -164,6 +166,7 @@
+             { kind: unary, fun: provider_health_check, name: "provider.healthCheck", exec: Concurrent, params: $crate::types::ProviderNameParams, result: $crate::types::Empty, event: (), policy: None, cap: None }
+             { kind: unary, fun: rule_list, name: "rule.list", exec: Concurrent, params: $crate::types::Empty, result: $crate::types::RuleList, event: (), policy: None, cap: None }
+             { kind: unary, fun: rule_set_dump, name: "ruleSet.dump", exec: Concurrent, params: $crate::types::RuleSetDumpParams, result: $crate::types::TextResult, event: (), policy: None, cap: None }
++            { kind: unary, fun: rule_set_dump_memory, name: "ruleSet.dumpMemory", exec: Concurrent, params: $crate::types::MemoryDataParams, result: $crate::types::TextResult, event: (), policy: None, cap: None }
+             { kind: unary, fun: rule_set_compile, name: "ruleSet.compile", exec: Concurrent, params: $crate::types::RuleSetCompileParams, result: $crate::types::RuleSetInfo, event: (), policy: None, cap: None }
+             { kind: unary, fun: rule_set_inspect, name: "ruleSet.inspect", exec: Concurrent, params: $crate::types::RuleSetCompileParams, result: $crate::types::RuleSetInfo, event: (), policy: None, cap: None }
+             { kind: unary, fun: geo_update, name: "geo.update", exec: Concurrent, params: $crate::types::GeoUpdateParams, result: $crate::types::Empty, event: (), policy: None, cap: None }
+diff --git a/crates/proto/src/types/config.rs b/crates/proto/src/types/config.rs
+--- a/crates/proto/src/types/config.rs
++++ b/crates/proto/src/types/config.rs
+@@ -122,6 +122,13 @@
+         /// override and falls back to CLI/profile settings; absent keeps what is in force.
+         #[serde(default, skip_serializing_if = "Option::is_none")]
+         pub memory_report_only: Option<bool>,
++    }
++
++    /// A host-owned JSON profile with no working file or persistent replay.
++    pub struct MemoryApplyParams {
++        pub profile: Json,
++        #[serde(default)]
++        pub selection: BTreeMap<String, String>,
+     }
+ 
+     pub struct ConfigApplyParams {
+diff --git a/crates/proto/src/types/proxy.rs b/crates/proto/src/types/proxy.rs
+--- a/crates/proto/src/types/proxy.rs
++++ b/crates/proto/src/types/proxy.rs
+@@ -158,6 +158,11 @@
+         pub issues: Vec<IndexedIssue>,
+     }
+ 
++    pub struct MemoryDataParams {
++        /// Standard padded Base64 of the input bytes.
++        pub data: String,
++    }
++
+     pub struct ConvertSubscriptionParams {
+         pub profile: ProfileRef,
+     }
+diff --git a/schema/api.json b/schema/api.json
+--- a/schema/api.json
++++ b/schema/api.json
+@@ -109,6 +109,17 @@
+       }
+     },
+     {
++      "name": "config.applyMemory",
++      "kind": "unary",
++      "exec": "serial",
++      "params": {
++        "$ref": "#/$defs/MemoryApplyParams"
++      },
++      "result": {
++        "$ref": "#/$defs/ConfigApplyResult"
++      }
++    },
++    {
+       "name": "config.compose",
+       "kind": "unary",
+       "exec": "serial",
+@@ -319,6 +330,17 @@
+       }
+     },
+     {
++      "name": "convert.subscriptionMemory",
++      "kind": "unary",
++      "exec": "concurrent",
++      "params": {
++        "$ref": "#/$defs/MemoryDataParams"
++      },
++      "result": {
++        "$ref": "#/$defs/ProxyList"
++      }
++    },
++    {
+       "name": "convert.encodeLinks",
+       "kind": "unary",
+       "exec": "concurrent",
+@@ -412,6 +434,17 @@
+       "exec": "concurrent",
+       "params": {
+         "$ref": "#/$defs/RuleSetDumpParams"
++      },
++      "result": {
++        "$ref": "#/$defs/TextResult"
++      }
++    },
++    {
++      "name": "ruleSet.dumpMemory",
++      "kind": "unary",
++      "exec": "concurrent",
++      "params": {
++        "$ref": "#/$defs/MemoryDataParams"
+       },
+       "result": {
+         "$ref": "#/$defs/TextResult"
+@@ -2533,6 +2566,23 @@
+         "unresolved"
+       ]
+     },
++    "MemoryApplyParams": {
++      "type": "object",
++      "properties": {
++        "profile": true,
++        "selection": {
++          "type": "object",
++          "additionalProperties": {
++            "type": "string"
++          },
++          "default": {}
++        }
++      },
++      "required": [
++        "profile"
++      ],
++      "description": "A host-owned JSON profile with no working file or persistent replay."
++    },
+     "ConfigComposeParams": {
+       "type": "object",
+       "properties": {
+@@ -3929,6 +3979,18 @@
+         "proxies"
+       ]
+     },
++    "MemoryDataParams": {
++      "type": "object",
++      "properties": {
++        "data": {
++          "type": "string",
++          "description": "Standard padded Base64 of the input bytes."
++        }
++      },
++      "required": [
++        "data"
++      ]
++    },
+     "EncodeLinksParams": {
+       "type": "object",
+       "properties": {

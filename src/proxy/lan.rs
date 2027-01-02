@@ -4,7 +4,7 @@
 
 use super::{
     concord::random,
-    profile::{Library, SELECTOR, effective},
+    profile::{Library, SELECTOR, app_line, effective},
 };
 use anyhow::Result;
 use serde_json::{Value, json};
@@ -76,9 +76,10 @@ impl Library {
                 "name": name, "type": "mixed", "listen": "127.0.0.1",
                 "port": port, "udp": false
             }));
-            routes.push(json!(format!(
-                "IN-NAME,{name},{}",
-                effective(&rule.target, &unavailable)
+            routes.push(json!(app_line(
+                &format!("IN-NAME,{name}"),
+                &rule.target,
+                effective(&rule.target, &unavailable),
             )));
         }
         if !listeners.is_empty() {
@@ -183,7 +184,7 @@ mod tests {
         config["skip-auth-prefixes"] = json!([]);
         let mut core = Core::launch()?;
         core.apply(config, lib.selection()?)?;
-        core.listen(lib.prefs.port)?;
+        core.listen()?;
         let check = |secret: &str| -> Result<[u8; 2]> {
             let mut socket = TcpStream::connect((Ipv4Addr::LOCALHOST, lib.prefs.port))?;
             socket.set_read_timeout(Some(Duration::from_secs(3)))?;

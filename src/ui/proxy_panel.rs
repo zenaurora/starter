@@ -16,6 +16,8 @@ mod plan;
 mod policies;
 mod preferences;
 mod routing;
+mod services;
+mod timing;
 
 use crate::icons::Icons;
 use gpui::{prelude::FluentBuilder, *};
@@ -24,7 +26,7 @@ use gpui_kit::{
     assets::IconName,
     component::{
         ActiveTheme, Disableable, Icon, Sizable,
-        button::{Button, ButtonVariants},
+        button::{Button, ButtonCustomVariant, ButtonVariants},
         input::{Input, InputEvent, InputState},
         switch::Switch,
     },
@@ -33,7 +35,7 @@ pub(super) use host::Host;
 use starter::proxy::{DelayTargets, Group, GroupKind, Match, Refresh, Rule};
 use starter::{
     catalog::Application,
-    proxy::{AppRule, Bytes, Command, Import, Mode, Run, Snapshot, Target, Traffic},
+    proxy::{AppMode, AppRule, Bytes, Command, Import, Mode, Run, Snapshot, Target, Traffic},
 };
 use std::{path::PathBuf, sync::Arc};
 
@@ -61,17 +63,8 @@ impl Page {
         Self::Settings,
     ];
 
-    // Keep the existing connection, usage and settings shortcuts stable.
-    const SHORTCUTS: [Self; 8] = [
-        Self::Home,
-        Self::Nodes,
-        Self::Sources,
-        Self::Apps,
-        Self::Connections,
-        Self::Usage,
-        Self::Settings,
-        Self::Rules,
-    ];
+    // Shortcuts match the visual sidebar order (⌘1..⌘8).
+    const SHORTCUTS: [Self; 8] = Self::ALL;
     fn title(self) -> &'static str {
         match self {
             Self::Home => "总览",
@@ -118,7 +111,10 @@ enum Step {
     Source(String, Refresh),
     Preview(String, Arc<starter::proxy::Plan>, bool),
     Unmatched,
-    Probe(u8),
+    Probe {
+        seconds: u8,
+        unified: bool,
+    },
     Connection(u64),
     Closing(Vec<u64>),
 }
@@ -176,6 +172,7 @@ pub(super) struct Panel {
     connection_view: connections::View,
     configured_only: bool,
     app_query: String,
+    app_draft: apps::Draft,
     rank: Rank,
     period: Period,
     usage_day: Option<chrono::NaiveDate>,
@@ -258,6 +255,7 @@ impl Panel {
             connection_view: connections::View::default(),
             configured_only: false,
             app_query: String::new(),
+            app_draft: apps::Draft::default(),
             rank: Rank::default(),
             period: Period::default(),
             usage_day: None,
@@ -323,7 +321,7 @@ impl Panel {
 
     fn reset_search(&mut self, query: String, window: &mut Window, cx: &mut Context<Self>) {
         let placeholder = match (&self.step, self.page) {
-            (Step::List, Page::Apps) => "搜索应用、路径或出口",
+            (Step::List, Page::Apps) => "搜索应用、模式或出口",
             (Step::Choose(..), _) => "搜索地区、站点分类或规则集",
             (_, Page::Connections) => "搜索进程、域名或节点",
             _ => "搜索节点、协议或来源",
@@ -343,7 +341,11 @@ impl Panel {
             editor.name.update(cx, |field, cx| field.focus(window, cx));
         } else if matches!(
             self.step,
-            Step::Group(_) | Step::Rule(..) | Step::Source(..) | Step::Profiles | Step::Probe(_)
+            Step::Group(_)
+                | Step::Rule(..)
+                | Step::Source(..)
+                | Step::Profiles
+                | Step::Probe { .. }
         ) {
             self.value.update(cx, |field, cx| field.focus(window, cx));
         } else if self.uses_search() {
@@ -356,6 +358,9 @@ impl Panel {
     }
 
     fn uses_search(&self) -> bool {
+        if matches!(self.step, Step::Assign(_)) {
+            return self.app_draft.uses_proxy();
+        }
         self.editor.is_none()
             && !self.choosing_source
             && self.set_editor.is_none()
@@ -435,7 +440,9 @@ impl Panel {
     }
 
     fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.confirm.take().is_some() {
+        if self.confirm.take().is_some()
+            || matches!(self.step, Step::Report(_)) && self.checks.selection.take().is_some()
+        {
             cx.notify();
         } else if self.set_editor.take().is_some() {
             self.error = None;
@@ -487,6 +494,16 @@ impl Panel {
         let key = event.keystroke.key.as_str();
         if key == "escape" {
             self.back(window, cx);
+        } else if event.keystroke.modifiers.platform
+            && key == "enter"
+            && matches!(self.step, Step::Assign(_))
+        {
+            self.save_app(cx);
+        } else if event.keystroke.modifiers.platform
+            && key == "r"
+            && (self.dashboard_visible() || matches!(self.step, Step::Report(_)))
+        {
+            self.test_visible_services(cx);
         } else if event.keystroke.modifiers.platform && key == "f" && self.uses_search() {
             self.search.update(cx, |input, cx| input.focus(window, cx));
         } else if event.keystroke.modifiers.platform
@@ -559,7 +576,9 @@ impl Panel {
                     .items_center()
                     .cursor_pointer()
                     .when(active, |el| {
-                        el.bg(theme.background).text_color(theme.primary)
+                        el.bg(theme.accent)
+                            .text_color(theme.primary)
+                            .font_weight(FontWeight::SEMIBOLD)
                     })
                     .when(!active, |el| el.hover(|el| el.bg(theme.accent)))
                     .child(Icon::new(page.icon()).with_size(px(16.)))
@@ -650,8 +669,54 @@ impl Panel {
             .into_any_element()
     }
 
+    fn dashboard_visible(&self) -> bool {
+        self.page == Page::Home
+            && self.step == Step::List
+            && self.editor.is_none()
+            && self.state.selected().is_some()
+    }
+
+    fn step_label(&self) -> Option<&'static str> {
+        if self.set_editor.is_some() {
+            return Some("编辑规则集");
+        }
+        if self.dns.is_some() {
+            return Some("DNS 与 Hosts");
+        }
+        if self.choosing_source {
+            return Some("选择订阅来源");
+        }
+        if self.editor.is_some() {
+            return Some("编辑节点");
+        }
+        match &self.step {
+            Step::List => None,
+            Step::Assign(_) => Some("分流设置"),
+            Step::Rule(None, _) => Some("新建规则"),
+            Step::Rule(Some(_), _) => Some("编辑规则"),
+            Step::Choose(_, _) => Some("选择匹配目标"),
+            Step::Sets => Some("规则集"),
+            Step::Batch => Some("批量操作"),
+            Step::Retarget => Some("切换目标"),
+            Step::Examples => Some("推荐方案"),
+            Step::Profiles => Some("分流方案"),
+            Step::Review => Some("确认修改"),
+            Step::Dns => Some("DNS 与 Hosts"),
+            Step::Checks => Some("批量检测"),
+            Step::Report(_) => Some("服务与诊断"),
+            Step::Group(_) => Some("策略组"),
+            Step::Source(_, _) => Some("订阅设置"),
+            Step::Preview(_, _, _) => Some("预览方案"),
+            Step::Unmatched => Some("未匹配流量"),
+            Step::Probe { .. } => Some("延迟测试设置"),
+            Step::Connection(_) => Some("连接详情"),
+            Step::Closing(_) => Some("关闭连接"),
+        }
+    }
+
     fn header(&self, cx: &Context<Self>) -> AnyElement {
         let theme = cx.theme();
+        let breadcrumb = self.step_label();
         div()
             .w_full()
             .h(px(68.))
@@ -662,9 +727,35 @@ impl Panel {
             .justify_between()
             .child(
                 div()
-                    .text_size(px(21.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(self.page.title()),
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_size(px(21.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .when(breadcrumb.is_some(), |el| {
+                                el.text_color(theme.muted_foreground)
+                                    .font_weight(FontWeight::MEDIUM)
+                            })
+                            .child(self.page.title()),
+                    )
+                    .when_some(breadcrumb, |row, label| {
+                        row.child(
+                            Icon::new(IconName::ChevronRight)
+                                .with_size(px(15.))
+                                .text_color(theme.muted_foreground),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(17.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .truncate()
+                                .child(label),
+                        )
+                    }),
             )
             .child(
                 div()
@@ -672,7 +763,11 @@ impl Panel {
                     .p(px(3.))
                     .gap(px(2.))
                     .rounded_lg()
-                    .bg(theme.muted)
+                    .bg(if self.dashboard_visible() {
+                        theme.border.opacity(0.5)
+                    } else {
+                        theme.muted
+                    })
                     .children(Mode::ALL.map(|mode| {
                         Button::new(("proxy-mode", mode as usize))
                             .small()
@@ -759,7 +854,7 @@ impl Render for Panel {
         } else if self.step == Step::Checks {
             self.checks_page(cx)
         } else if let Step::Report(ref id) = self.step {
-            self.report_page(id, cx)
+            self.report_page(id, viewport, cx)
         } else if self.step == Step::Sets {
             self.sets_page(cx)
         } else if self.choosing_source {
@@ -772,7 +867,7 @@ impl Render for Panel {
             self.node_form(editor, cx)
         } else {
             match self.page {
-                Page::Home => self.home(viewport.height, cx),
+                Page::Home => self.home(viewport, cx),
                 Page::Nodes | Page::Connections | Page::Rules | Page::Apps => {
                     self.list(viewport.width < px(820.), cx)
                 }
@@ -802,11 +897,20 @@ impl Render for Panel {
                     .flex()
                     .flex_col()
                     .px_5()
+                    .when(self.dashboard_visible(), |el| el.bg(theme.muted))
                     .child(self.header(cx))
                     .child(div().flex_1().min_h_0().child(body))
                     .child(self.footer(cx)),
             )
     }
+}
+
+fn local_date(seconds: i64, format: &str) -> Option<String> {
+    chrono::DateTime::from_timestamp(seconds, 0).map(|date| {
+        date.with_timezone(&chrono::Local)
+            .format(format)
+            .to_string()
+    })
 }
 
 fn bytes(value: u64) -> String {
@@ -824,6 +928,28 @@ fn bytes(value: u64) -> String {
     } else {
         format!("{size:.1} {unit}")
     }
+}
+
+// The row, keyboard cursor and selected node all have their own background.
+// Give the actual click target a distinct hover and pressed state on all three.
+fn action_button(id: impl Into<ElementId>, cx: &App) -> Button {
+    let theme = cx.theme();
+    Button::new(id)
+        .small()
+        .custom(
+            ButtonCustomVariant::new(cx)
+                .foreground(theme.foreground)
+                .hover(theme.primary)
+                .hover_foreground(theme.primary_foreground)
+                .active(theme.primary_active),
+        )
+        .active(|state| state.text_color(theme.primary_foreground))
+        .bg(theme.background)
+        .border_1()
+        .border_color(theme.border)
+        .rounded(px(8.))
+        .cursor_pointer()
+        .h(px(30.))
 }
 
 fn muted(text: impl Into<SharedString>, cx: &App) -> Div {
